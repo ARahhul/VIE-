@@ -18,12 +18,17 @@ counted rather than listed as road users.
 from dataclasses import asdict, dataclass
 from statistics import median
 
+from app.kinematics.distance import depth_readings
+from app.kinematics.sensor_log import GRAVITY_MPS2, MIN_JOLT_G, SensorSample, jolt_at
 from app.perception.detect_track import TrackPoint, load_tracks
 
 MIN_DETECTIONS = 3
 MAX_TRACKS_IN_CONTEXT = 60
 # Box-area ratio (end / start) beyond which an object is called approaching / receding.
 APPROACH_RATIO = 1.25
+# Measured distances are listed from this long before the accident to this long after it.
+DISTANCE_BEFORE_S = 10.0
+DISTANCE_AFTER_S = 2.0
 
 
 @dataclass
@@ -166,13 +171,55 @@ def _speed_reliability(kinematics_points: list[dict]) -> str:
     )
 
 
+def _hit(samples: list[SensorSample], hit: SensorSample) -> dict:
+    jolt = jolt_at(samples, hit.t)
+    row = {"t": round(hit.t, 2), "side": hit.impact_switch}
+    return row if jolt is None else {**row, "jolt_g": round(jolt / GRAVITY_MPS2, 2)}
+
+
+def _rig_measurements(samples: list[SensorSample], event_window: dict) -> dict:
+    """What the camera car itself felt and measured. Each key is there only
+    when there is data for it, and says what it means: the prompt around this
+    JSON may be an older version managed in Langfuse."""
+    found: dict = {}
+    start, end = event_window.get("start_s"), event_window.get("end_s")
+    if start is None or end is None:
+        return found
+    hits = [_hit(samples, s) for s in samples if s.impact_switch and start <= s.t <= end]
+    if hits:
+        found["impact_switch_hits"] = {
+            "meaning": "Bumper switches on the ego vehicle and when each was pressed (t in seconds). A press means "
+            "something touched the ego vehicle on that side. jolt_g is how hard its motion sensor was shaken at that "
+            f"moment; under {MIN_JOLT_G} it was not shaken.",
+            "rules": "This was measured by a sensor. You did not see it. Report it as recorded by the bumper switch. "
+            "Do not write that a jolt, a shake or contact is visible, and do not set collision_observed to \"yes\", "
+            "because of it: only a change in the picture itself counts. If the view just before and just after the "
+            "press is the same, say that the footage shows no change.",
+            "hits": hits,
+        }
+    centre = event_window.get("center_s")
+    if centre is not None:
+        start, end = max(start, centre - DISTANCE_BEFORE_S), min(end, centre + DISTANCE_AFTER_S)
+    readings = depth_readings(samples, start, end)
+    if readings:
+        found["distance_ahead"] = {
+            "meaning": "Measured distance in metres from the ego vehicle to whatever fills the centre of the view (t in "
+            "seconds), from two cameras side by side. It says nothing about the sides of the view. A gap in the times "
+            "means no measurement was possible, not that the way was clear.",
+            "readings": [{"t": round(s.t, 2), "m": round(s.depth_m, 2)} for s in readings],
+        }
+    return found
+
+
 def build_context_summary(
     tracks_path: str | None,
     kinematics_points: list[dict],
     event_window: dict,
     clip: dict | None = None,
+    samples: list[SensorSample] | None = None,
 ) -> dict:
-    """clip: optional {"duration_s", "fps", "width", "height"} of the analysed video."""
+    """clip: optional {"duration_s", "fps", "width", "height"} of the analysed video.
+    samples: optional sensor log on the same timeline as the event window."""
     tracks = load_tracks(tracks_path) if tracks_path else []
     frame_size = (clip.get("width"), clip.get("height")) if clip else None
     summaries, dropped = _summarize_tracks(tracks, event_window, frame_size)
@@ -194,6 +241,8 @@ def build_context_summary(
     }
     if clip:
         context = {"clip": clip, **context}
+    if samples:
+        context.update(_rig_measurements(samples, event_window))
     if len(ordered) > len(listed):
         context["num_tracks_omitted_for_length"] = len(ordered) - len(listed)
     return context

@@ -165,7 +165,7 @@ async def ingest(
             is_valid=True,
             incident_time_s=incident_t,
             incident_time_source=source,
-            impact_peak_g=round(impact.peak_g, 2) if impact else None,
+            impact_peak_g=round(impact.peak_g, 2) if impact and impact.peak_g is not None else None,
         )
         db.add(video_asset)
         job = ReportJob(incident_id=incident.id, status="queued")

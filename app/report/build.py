@@ -6,8 +6,9 @@ Structure, in reading order:
 3. Summary: the narrative's own paragraph, or a plain statement of the gap.
 4. Sequence of events: verified claims in time order, unverified ones marked.
 5. Road users and speeds.
-6. Frames before, at and after the accident.
-7. Method and limitations.
+6. Distance ahead, when the rig's cameras measured it.
+7. Frames before, at and after the accident.
+8. Method and limitations.
 
 All times are shown on the uploaded clip's timeline (m:ss). The pipeline
 works on the cut window, so cut-relative times are shifted by the window's
@@ -26,7 +27,8 @@ import cv2
 
 from app.db.models import VideoAsset
 from app.kinematics.ego import compute_ego_motion
-from app.kinematics.sensor_log import load_sensor_log
+from app.kinematics.distance import MOMENTS_BEFORE_IMPACT_S, last_before, reading_at
+from app.kinematics.sensor_log import MIN_JOLT_G, SensorSample, load_sensor_log
 from app.perception.detect_track import TrackPoint, load_tracks
 
 DISCLAIMER = (
@@ -107,6 +109,13 @@ class EvidenceFrame:
 
 
 @dataclass
+class DistanceRow:
+    moment: str  # "5 s before impact" | "At impact" | ...
+    measured_at: str  # clip timeline, or "–"
+    distance: str  # "1.42 m" | "No reading"
+
+
+@dataclass
 class TimelineEntry:
     start: str
     end: str
@@ -138,6 +147,8 @@ class ReportContext:
     contact_label: str | None = None
     timeline: list[TimelineEntry] = field(default_factory=list)
     kinematics: list[KinematicsSummaryRow] = field(default_factory=list)
+    distances: list[DistanceRow] = field(default_factory=list)
+    distance_note: str | None = None
     evidence_frames: list[EvidenceFrame] = field(default_factory=list)
     limitations: list[str] = field(default_factory=list)
     kinematics_omitted: int = 0
@@ -208,10 +219,14 @@ def _summarize_kinematics(
     return shown, len(by_track) - len(shown)
 
 
-def _ego_vehicle_row(sensor_log_path: str | None) -> KinematicsSummaryRow | None:
+def _load_samples(sensor_log_path: str | None) -> list[SensorSample]:
     if not sensor_log_path or not Path(sensor_log_path).exists():
-        return None
-    ego_points = compute_ego_motion(load_sensor_log(sensor_log_path))
+        return []
+    return load_sensor_log(sensor_log_path)
+
+
+def _ego_vehicle_row(samples: list[SensorSample]) -> KinematicsSummaryRow | None:
+    ego_points = compute_ego_motion(samples)
     if not ego_points:
         return None
     speeds = [p.speed_mps for p in ego_points]
@@ -225,6 +240,55 @@ def _ego_vehicle_row(sensor_log_path: str | None) -> KinematicsSummaryRow | None
         method="obd_gps",
         confidence="high",
     )
+
+
+def _distance_rows(
+    samples: list[SensorSample], impact_cut_s: float | None, offset: float
+) -> tuple[list[DistanceRow], str | None]:
+    """(the measured distance at fixed moments before the impact, a sentence
+    about the last reading before it when there is none at it). Empty when
+    the log has no distances."""
+    if impact_cut_s is None or not any(s.depth_m is not None for s in samples):
+        return [], None
+    rows = []
+    for before in MOMENTS_BEFORE_IMPACT_S:
+        t = impact_cut_s - before
+        if t + offset < 0:  # earlier than the start of the clip
+            continue
+        reading = reading_at(samples, t)
+        rows.append(
+            DistanceRow(
+                moment=f"{before:g} s before impact" if before else "At impact",
+                measured_at=clock(reading.t + offset) if reading else "–",
+                distance=f"{reading.depth_m:.2f} m" if reading else "No reading",
+            )
+        )
+    if reading_at(samples, impact_cut_s):
+        return rows, None
+    last = last_before(samples, impact_cut_s)
+    note = (
+        f"Last reading before the impact: {last.depth_m:.2f} m, {impact_cut_s - last.t:.1f} s before it."
+        if last
+        else "There was no reading in the last 5 s before the impact."
+    )
+    return rows, note
+
+
+def _switch_details(
+    samples: list[SensorSample], impact_cut_s: float | None, window_s: float | None, offset: float, by_sensor: bool
+) -> tuple[str | None, str | None]:
+    """(the switch that located the accident, a line listing the hits when
+    that says more than the first)."""
+    hits = [s for s in samples if s.impact_switch and s.t >= 0 and (window_s is None or s.t <= window_s)]
+    located = None
+    if by_sensor and impact_cut_s is not None:
+        located = next((h.impact_switch for h in hits if abs(h.t - impact_cut_s) < 0.01), None)
+    listing = ", ".join(f"{h.impact_switch} at {clock(h.t + offset)}" for h in hits[:6])
+    if len(hits) > 6:
+        listing += f" and {len(hits) - 6} more"
+    if not hits or (located and len(hits) == 1):
+        return located, None
+    return located, listing[0].upper() + listing[1:]
 
 
 def _draw(frame, points: list[TrackPoint]) -> None:
@@ -388,7 +452,9 @@ def _timeline(claims: list[dict], offset: float) -> list[TimelineEntry]:
     return entries
 
 
-def _limitations(video_asset: VideoAsset, rows: list[KinematicsSummaryRow], narrative: dict | None) -> list[str]:
+def _limitations(
+    video_asset: VideoAsset, rows: list[KinematicsSummaryRow], narrative: dict | None, has_distances: bool = False
+) -> list[str]:
     notes = []
     if video_asset.incident_time_source == "user":
         notes.append("The accident time was entered by the uploader, not measured; the window is only as accurate as that reading.")
@@ -400,6 +466,11 @@ def _limitations(video_asset: VideoAsset, rows: list[KinematicsSummaryRow], narr
         )
     elif "fused" in methods:
         notes.append("Other road users' speeds add a video estimate to the measured ego speed; treat them as approximate.")
+    if has_distances:
+        notes.append(
+            "Distances ahead were measured by the rig's two cameras and cover only the centre of the view. \"No reading\" "
+            "means the surface was too near, too plain or too unsteady to measure, not that the way was clear."
+        )
     if narrative:
         notes.append(
             "The written account was produced by a vision-language model that watched the cut video at about one frame "
@@ -420,7 +491,8 @@ def build_report_context(
 
     tracks = _load_tracks(video_asset.tracks_path)
     kinematics, omitted = _summarize_kinematics(video_asset.kinematics_path, tracks, offset, impact_cut_s)
-    ego_row = _ego_vehicle_row(sensor_log_path)
+    samples = _load_samples(sensor_log_path)
+    ego_row = _ego_vehicle_row(samples)
     if ego_row:
         kinematics.insert(0, ego_row)
 
@@ -454,7 +526,16 @@ def build_report_context(
     verified = sum(1 for e in timeline if e.verified)
 
     source = _SOURCE_LABELS.get(video_asset.incident_time_source or "", "Not recorded")
-    if video_asset.incident_time_source == "sensor_log" and video_asset.impact_peak_g:
+    end_s = video_asset.event_window_end_s
+    switch, switch_hits = _switch_details(
+        samples, impact_cut_s, None if end_s is None else end_s - offset, offset,
+        by_sensor=video_asset.incident_time_source == "sensor_log",
+    )
+    if switch:
+        source = f"{switch.capitalize()} impact switch"
+    if switch and video_asset.impact_peak_g is not None and video_asset.impact_peak_g < MIN_JOLT_G:
+        source += ". The motion sensor felt no jolt"
+    elif video_asset.incident_time_source == "sensor_log" and video_asset.impact_peak_g:
         source += f" ({video_asset.impact_peak_g:.1f} g)"
     resolution = f"{video_asset.width}×{video_asset.height}" if video_asset.width and video_asset.height else None
     clip_desc = video_asset.original_filename or "–"
@@ -472,6 +553,9 @@ def build_report_context(
          if video_asset.event_window_end_s is not None else "Whole clip"),
         ("Sensor log", "Attached" if sensor_log_path else "Not attached"),
     ]
+    if switch_hits:
+        case_details.append(("Impact switches", switch_hits))
+    distances, distance_note = _distance_rows(samples, impact_cut_s, offset)
 
     track_ids = {t.track_id for t in tracks}
     other_methods = {r.method for r in kinematics if r.actor != "ego_vehicle"}
@@ -502,8 +586,10 @@ def build_report_context(
         timeline=timeline,
         kinematics=kinematics,
         kinematics_omitted=omitted,
+        distances=distances,
+        distance_note=distance_note,
         evidence_frames=evidence_frames,
-        limitations=_limitations(video_asset, kinematics, narrative),
+        limitations=_limitations(video_asset, kinematics, narrative, has_distances=bool(distances)),
         event_timeline=claims,
         confidence_appendix=[ConfidenceEntry(c["what"], c["confidence"], "video_llm_reasoning") for c in claims],
     )

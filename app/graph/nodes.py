@@ -340,7 +340,11 @@ def video_llm_reasoning_node(state: InvestigationState) -> InvestigationState:
             "confidence": state.get("event_window_confidence"),
         }
         context = build_context_summary(
-            state.get("tracks_path"), kinematics_points, event_window, clip=_clip_info(video_path)
+            state.get("tracks_path"),
+            kinematics_points,
+            event_window,
+            clip=_clip_info(video_path),
+            samples=_load_samples(state),
         )
         tracks = load_tracks(state["tracks_path"]) if state.get("tracks_path") else []
         llm_video_parts = None

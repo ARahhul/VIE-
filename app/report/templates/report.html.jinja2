@@ -17,6 +17,7 @@
   p { margin: 0 0 6px 0; }
   .muted { color: #5b6b73; }
   .small { font-size: 8.5pt; }
+  .after-table { padding-top: 5px; }
 
   table { width: 100%; border-collapse: collapse; table-layout: fixed; }
   th, td { box-sizing: border-box; padding: 5px 7px; text-align: left; vertical-align: top; font-size: 9pt; word-wrap: break-word; }
@@ -135,6 +136,21 @@
   </p>
   {% else %}
   <p class="gap">No speed data is available for this report.</p>
+  {% endif %}
+
+  {% if ctx.distances %}
+  <h2>Distance ahead</h2>
+  <table class="grid">
+    <tr><th width="40%">Moment</th><th width="30%">Measured at</th><th width="30%" class="num">Distance</th></tr>
+    {% for d in ctx.distances %}
+    <tr>
+      <td width="40%">{{ d.moment }}</td>
+      <td width="30%">{{ d.measured_at }}</td>
+      <td width="30%" class="num">{{ d.distance }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="muted small after-table">{% if ctx.distance_note %}{{ ctx.distance_note }} {% endif %}Measured by the rig's two cameras, to whatever fills the centre of the view.</p>
   {% endif %}
 
   <h2>Frames around the accident</h2>
