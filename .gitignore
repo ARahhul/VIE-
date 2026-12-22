@@ -10,3 +10,10 @@ uploads/*
 !uploads/.gitkeep
 Dataset/
 uvicorn*.log
+
+# Written by the scripts
+benchmark_results*.csv
+benchmark_files/
+demo_clip.mp4
+report_*.pdf
+rig_lens.json
