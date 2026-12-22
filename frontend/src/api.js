@@ -60,19 +60,26 @@ export async function request(path, { timeoutMs = 15000, ...init } = {}) {
   } finally {
     clearTimeout(timer)
   }
+  if (res.status === 204) return null // done, and nothing to say about it
   const body = parseJson(await res.text().catch(() => ''))
   if (!res.ok) throw errorFromBody(res.status, body)
   if (body === null) throw new ApiError('The engine sent a response that couldn’t be read.', { status: res.status, code: 'bad_response' })
   return body
 }
 
+function clipProblem(file, name) {
+  const ext = file.name.includes('.') ? file.name.slice(file.name.lastIndexOf('.')).toLowerCase() : ''
+  if (!VIDEO_EXTENSIONS.includes(ext)) return `The file type of the ${name} isn’t supported. Choose an MP4, MOV, AVI or MKV clip.`
+  if (file.size === 0) return `The ${name} is empty.`
+  if (file.size > MAX_VIDEO_BYTES) return `The ${name} is ${(file.size / 1024 / 1024).toFixed(0)} MB; the limit is 500 MB.`
+  return null
+}
+
 /** Check files in the browser so obvious mistakes don't cost a 500 MB upload. */
-export function checkFiles(video, sensorLog) {
+export function checkFiles(video, sensorLog, driverVideo) {
   if (!video) return 'Choose a video clip to investigate.'
-  const ext = video.name.includes('.') ? video.name.slice(video.name.lastIndexOf('.')).toLowerCase() : ''
-  if (!VIDEO_EXTENSIONS.includes(ext)) return 'That file type isn’t supported. Choose an MP4, MOV, AVI or MKV clip.'
-  if (video.size === 0) return 'The video file is empty.'
-  if (video.size > MAX_VIDEO_BYTES) return `The clip is ${(video.size / 1024 / 1024).toFixed(0)} MB; the limit is 500 MB.`
+  const problem = clipProblem(video, 'video clip') ?? (driverVideo ? clipProblem(driverVideo, 'driver camera clip') : null)
+  if (problem) return problem
   if (sensorLog) {
     if (!sensorLog.name.toLowerCase().endsWith('.json')) return 'The sensor log must be a .json file.'
     if (sensorLog.size === 0) return 'The sensor log is empty.'

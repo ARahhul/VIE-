@@ -11,15 +11,15 @@ function Hero() {
           <span className="hero-title-tint">findings you can check</span>
         </h1>
         <p className="hero-lede">
-          Upload a clip and VigilNetra tracks every road user, measures their speed and writes an investigation report in
-          which every sentence is verified against the data.
+          Upload a clip and VigilNetra follows every road user, measures their speed and writes an investigation report in
+          which every statement is checked against the data.
         </p>
         <PillLink to="/investigate">Upload a clip</PillLink>
         <ol className="flow-strip" aria-label="What happens to your clip">
           <li>Track every road user</li>
-          <li>Fuse sensor data</li>
-          <li>Verify each claim</li>
-          <li>Download the PDF</li>
+          <li>Add the sensor data</li>
+          <li>Check each statement</li>
+          <li>Get the video and the PDF</li>
         </ol>
       </div>
       <a className="scroll-cue" href="#pipeline">
@@ -34,7 +34,7 @@ function Pipeline() {
     <section className="section" id="pipeline">
       <div className="section-head">
         <h2>How a clip becomes a report</h2>
-        <p>Six stages run in order. Each one hands measured data to the next, so the narrative stands on numbers.</p>
+        <p>Six stages run in order. Each one hands what it measured to the next, so the account stands on numbers.</p>
       </div>
       <ol className="pipeline">
         {PIPELINE.map((step, i) => (

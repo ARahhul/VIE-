@@ -165,6 +165,7 @@ a {
 
 /* ── Nav ──────────────────────────────────────────────────────────────── */
 .nav {
+  min-height: 82px;
   position: fixed;
   inset: 0 0 auto;
   z-index: 50;
@@ -194,6 +195,17 @@ a {
 }
 .nav-links a:hover {
   color: var(--mist);
+}
+.nav-menu {
+  display: none;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: none;
+  color: var(--mist);
+  font: 500 14px/1 var(--sans);
+  cursor: pointer;
 }
 .nav-actions {
   display: flex;
@@ -379,6 +391,16 @@ a {
     border-color 0.2s,
     background 0.2s;
 }
+.pick {
+  position: relative;
+  display: grid;
+}
+.pick-remove {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  font-size: 13px;
+}
 .drop-large {
   min-height: 200px;
   text-align: center;
@@ -461,82 +483,127 @@ a {
 .job-heading {
   font: 400 28px/1.15 var(--serif);
 }
-.job-empty .muted {
-  max-width: 34ch;
+.job-cancel {
+  justify-self: start;
 }
-.stages {
-  list-style: none;
-  margin: 4px 0;
+/* What happens after the upload: a sequence, so it is numbered. */
+.next {
+  margin: 0;
   padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.next li {
   display: grid;
-  gap: 0;
-}
-.stage {
-  position: relative;
-  padding: 0 0 18px 28px;
+  grid-template-columns: 34px 1fr;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
   color: var(--slate);
-  font-size: 14px;
+  font-size: 15px;
+  counter-increment: step;
 }
-.stage::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 5px;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  border: 1px solid var(--slate);
-  background: var(--harbour);
-}
-.stage:not(:last-child)::after {
-  content: '';
-  position: absolute;
-  left: 5px;
-  top: 18px;
-  bottom: 2px;
-  width: 1px;
-  background: var(--line);
-}
-.stage-done {
-  color: var(--mist);
-}
-.stage-done::before {
-  background: var(--ok);
-  border-color: var(--ok);
-}
-.stage-active {
-  color: var(--mist);
-}
-.stage-active::before {
-  border-color: var(--warn);
-  background: var(--warn);
-  animation: pulse 1.4s ease-in-out infinite;
-}
-.stage-failed {
-  color: var(--bad);
-}
-.stage-failed::before {
-  background: var(--bad);
-  border-color: var(--bad);
+.next li::before {
+  content: counter(step);
+  color: var(--teal);
+  font: 300 26px/1 var(--serif);
 }
 @keyframes pulse {
   50% {
     box-shadow: 0 0 0 6px rgba(227, 178, 95, 0.15);
   }
 }
-.job-meta {
+/* ── Raspberry Pi recordings ──────────────────────────────────────────── */
+.page-top > .pi {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 6px 16px;
+  gap: 20px;
+  margin-bottom: 20px;
+  padding: clamp(20px, 3vw, 36px);
+  background: var(--harbour);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+}
+.pi-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px 32px;
+}
+.pi-head > div {
+  flex: 1 1 320px;
+}
+.pi h2 {
+  font-size: 26px;
+}
+.pi-connect {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 14px;
+}
+.pi-connect input {
+  width: 180px;
+}
+.pi-status {
+  margin-bottom: 14px;
+  font-size: 14px;
+  color: var(--ok);
+}
+.pi-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pi-item {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+.pi-item h3 {
+  font: 500 16px/1.3 var(--sans);
+}
+.pi-item h3 small {
+  font-weight: 400;
+  color: var(--slate);
+}
+.pi-item video {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 10px;
+  background: var(--abyss);
+}
+.pi-item dl {
+  display: grid;
+  gap: 4px;
   margin: 0;
   font-size: 14px;
 }
-.job-meta dt {
+.pi-item dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+.pi-item dt {
   color: var(--slate);
 }
-.job-meta dd {
+.pi-item dd {
   margin: 0;
-  overflow-wrap: anywhere;
+  text-align: right;
+}
+.pi-actions {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  font-size: 14px;
+}
+.pi-actions a {
+  color: var(--teal);
 }
 
 /* ── Notices, progress ───────────────────────────────────────────────── */
@@ -585,14 +652,11 @@ a {
   background: var(--teal);
   transition: width 0.2s;
 }
-.drop-invalid {
-  border-color: var(--bad);
-}
 .field input[aria-invalid='true'] {
   border-color: var(--bad);
 }
-.field-narrow {
-  max-width: 50%;
+.text-button-bad {
+  color: var(--bad);
 }
 
 /* ── Inner pages ──────────────────────────────────────────────────────── */
@@ -701,7 +765,7 @@ td {
   border-bottom: 1px solid var(--line);
   vertical-align: top;
 }
-tbody tr:last-child td {
+tbody tr:last-child > * {
   border-bottom: 0;
 }
 .num {
@@ -733,6 +797,99 @@ tbody tr:last-child td {
 }
 .status-failed::before {
   background: var(--bad);
+}
+
+/* ── Cameras ──────────────────────────────────────────────────────────── */
+.cameras {
+  display: grid;
+  gap: 20px;
+  justify-items: start;
+}
+.cameras > .notice,
+.camera-list,
+.camera-new {
+  justify-self: stretch;
+}
+.camera-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.camera {
+  display: grid;
+  gap: 16px;
+  padding: 24px 0;
+  border-top: 1px solid var(--line);
+}
+.camera-list .camera:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.camera-new {
+  border: 0;
+}
+.camera h2 {
+  font-size: 26px;
+  overflow-wrap: anywhere;
+}
+.camera-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 24px;
+}
+.camera-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 32px;
+  margin: 0;
+}
+.camera-facts dt {
+  color: var(--slate);
+  font-size: 13px;
+}
+.camera-facts dd {
+  margin: 0;
+}
+.camera-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 24px;
+  font-size: 14px;
+}
+.camera-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 20px;
+}
+.camera-form > .notice,
+.camera-form > .camera-actions,
+.camera-lens {
+  grid-column: 1 / -1;
+}
+.camera-lens {
+  display: grid;
+  gap: 12px;
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.check input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--teal);
+}
+@media (max-width: 600px) {
+  .camera-facts {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
 }
 
 /* ── FAQ ──────────────────────────────────────────────────────────────── */
@@ -823,8 +980,27 @@ tbody tr:last-child td {
   .nav {
     grid-template-columns: 1fr auto;
   }
+  .nav-menu {
+    display: block;
+  }
   .nav-links {
     display: none;
+  }
+  .nav-links[data-open='true'] {
+    position: absolute;
+    inset: 100% 0 auto;
+    display: grid;
+    gap: 0;
+    padding: 4px var(--gutter) 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--abyss);
+  }
+  .nav-links a {
+    padding: 13px 0;
+    font-size: 16px;
+  }
+  .nav-links a + a {
+    border-top: 1px solid var(--line);
   }
   .console {
     grid-template-columns: 1fr;
@@ -841,12 +1017,44 @@ tbody tr:last-child td {
   .nav .pill-label {
     padding: 0 14px;
   }
+  .nav .pill-chip {
+    display: none;
+  }
+  .nav-actions {
+    gap: 8px;
+  }
+  /* No room for columns: the clip, how it stands, and its PDF. */
+  .archive-table thead,
+  .archive-table td:nth-child(2),
+  .archive-table td:nth-child(3),
+  .archive-table td:nth-child(4) {
+    display: none;
+  }
+  .archive-table,
+  .archive-table tbody {
+    display: block;
+  }
+  .archive-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 20px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .archive-table tr:last-child {
+    border-bottom: 0;
+  }
+  .archive-table td {
+    padding: 0;
+    border: 0;
+  }
+  .archive-table td:first-child {
+    flex-basis: 100%;
+    overflow-wrap: anywhere;
+  }
   .console-row,
   .pipeline {
     grid-template-columns: 1fr;
-  }
-  .field-narrow {
-    max-width: none;
   }
   .pipeline .card {
     min-height: 220px;

@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import { request } from './api'
+import { formatDate } from './format'
+import { Link } from './router'
 
-function formatDate(iso) {
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-}
+const REFRESH_MS = 5000
+const STATUS = { queued: 'Waiting', running: 'Running', completed: 'Done', failed: 'Failed' }
 
-export default function Archives({ version }) {
+export default function Archives() {
   const [incidents, setIncidents] = useState(null)
   const [error, setError] = useState(null)
   const [attempt, setAttempt] = useState(0)
@@ -25,13 +25,21 @@ export default function Archives({ version }) {
     return () => {
       cancelled = true
     }
-  }, [version, attempt])
+  }, [attempt])
+
+  // While one of them runs, the list looks again now and then.
+  const active = Boolean(incidents?.some((row) => row.job_status === 'queued' || row.job_status === 'running'))
+  useEffect(() => {
+    if (!active) return undefined
+    const timer = setInterval(() => setAttempt((a) => a + 1), REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [active])
 
   return (
     <section className="section" id="archives">
       <div className="section-head">
         <h2>Past investigations</h2>
-        <p>Every clip run through the engine, newest first. Reports stay available to download.</p>
+        <p>Every clip run through the engine, newest first. Open one for its video, events and measurements.</p>
       </div>
 
       <div className="archive card">
@@ -44,7 +52,7 @@ export default function Archives({ version }) {
           </div>
         )}
         {!error && incidents === null && <p className="muted">Loading investigations…</p>}
-        {incidents?.length === 0 && (
+        {!error && incidents?.length === 0 && (
           <p className="muted">
             No investigations yet. <a href="#investigate">Upload your first clip</a> to see it here.
           </p>
@@ -52,11 +60,11 @@ export default function Archives({ version }) {
 
         {incidents?.length > 0 && (
           <div className="table-wrap">
-            <table>
+            <table className="archive-table">
               <thead>
                 <tr>
-                  <th scope="col">Incident</th>
                   <th scope="col">Clip</th>
+                  <th scope="col">Incident</th>
                   <th scope="col">Device</th>
                   <th scope="col" className="num">
                     Tracked
@@ -69,16 +77,14 @@ export default function Archives({ version }) {
                 {incidents.map((row) => (
                   <tr key={row.incident_id}>
                     <td>
-                      <span className="mono">{String(row.incident_id).slice(0, 8)}</span>
+                      <Link to={`/report/${row.incident_id}`}>{row.original_filename ?? 'Unnamed clip'}</Link>
                       <span className="muted cell-sub">{formatDate(row.created_at)}</span>
                     </td>
-                    <td>{row.original_filename ?? '—'}</td>
-                    <td className="mono">{row.device_id ?? '—'}</td>
-                    <td className="num">{row.num_tracks ?? '—'}</td>
+                    <td className="mono">{String(row.incident_id).slice(0, 8)}</td>
+                    <td className="mono">{row.device_id ?? '–'}</td>
+                    <td className="num">{row.num_tracks ?? '–'}</td>
                     <td>
-                      <span className={`status status-${row.job_status ?? 'unknown'}`}>
-                        {row.job_status ?? 'unknown'}
-                      </span>
+                      <span className={`status status-${row.job_status ?? 'unknown'}`}>{STATUS[row.job_status] ?? 'Unknown'}</span>
                     </td>
                     <td>
                       {row.report_available ? (
@@ -86,7 +92,7 @@ export default function Archives({ version }) {
                           Download PDF
                         </a>
                       ) : (
-                        <span className="muted">—</span>
+                        <span className="muted">–</span>
                       )}
                     </td>
                   </tr>

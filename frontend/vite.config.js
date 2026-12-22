@@ -1,18 +1,22 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+// Where the backend runs. Set VIE_API to use another one.
+const api = process.env.VIE_API ?? 'http://localhost:8007'
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      '/ingest': 'http://localhost:8007',
-      '/jobs': 'http://localhost:8007',
-      '/incidents': 'http://localhost:8007',
-      '/device-profiles': 'http://localhost:8007',
-      '/health': 'http://localhost:8007',
-      '/docs': 'http://localhost:8007',
-      '/openapi.json': 'http://localhost:8007',
+      '/ingest': api,
+      '/jobs': api,
+      '/incidents': api,
+      '/device-profiles': api,
+      '/pi/': api,
+      '/health': api,
+      '/docs': api,
+      '/openapi.json': api,
     },
   },
 })

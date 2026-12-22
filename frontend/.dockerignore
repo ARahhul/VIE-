@@ -1,0 +1,3 @@
+# Packages are installed inside the image: those of another system don't run there.
+node_modules
+dist

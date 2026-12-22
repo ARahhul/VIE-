@@ -1,16 +1,23 @@
-# React + Vite
+# VigilNetra website
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19 and Vite. The main [README](../README.md) says how to start everything.
 
-Currently, two official plugins are available:
+```bash
+npm install
+npm run dev      # http://localhost:5173, talks to the engine on port 8007 (VIE_API sets another address)
+npm run lint
+npm run build    # into dist/
+```
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+| | |
+|---|---|
+| `src/App.jsx`, `router.jsx` | navigation, and the pages by address |
+| `src/Home.jsx`, `content.js` | the start page and all of its text |
+| `src/Investigate.jsx`, `Archives.jsx`, `PiRecordings.jsx` | upload, past investigations, recordings on the Raspberry Pi |
+| `src/Cameras.jsx`, `lens.js` | camera profiles and lens files |
+| `src/report/` | the report page |
+| `src/api.js` | every request to the engine, and what to say when one fails |
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+The report page (`src/report/`) has one clock. `playhead.js` holds the moment being shown; the video, the boxes, the
+event list and every curve read it and can set it. `useInvestigation.js` loads an investigation and keeps asking while it
+runs.
