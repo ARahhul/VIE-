@@ -1,11 +1,14 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from pathlib import Path
+
+from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.errors import APIError
 from app.db.base import get_db
 from app.db.models import Incident, ReportJob, VideoAsset
 
@@ -63,12 +66,14 @@ def list_incidents(db: Session = Depends(get_db)) -> list[IncidentSummary]:
 def get_report(incident_id: str, db: Session = Depends(get_db)) -> FileResponse:
     incident = db.get(Incident, incident_id)
     if incident is None:
-        raise HTTPException(404, "incident not found")
+        raise APIError(404, "incident_not_found", "This investigation doesn't exist.")
 
     video_asset = db.execute(
         select(VideoAsset).where(VideoAsset.incident_id == incident_id).order_by(VideoAsset.created_at.desc())
     ).scalars().first()
     if video_asset is None or not video_asset.report_path:
-        raise HTTPException(404, "report not generated yet")
+        raise APIError(404, "report_not_ready", "The report for this investigation hasn't been generated yet.")
+    if not Path(video_asset.report_path).is_file():
+        raise APIError(410, "report_missing", "The report file is no longer on the server. Run the investigation again.")
 
     return FileResponse(video_asset.report_path, media_type="application/pdf", filename=f"{incident_id}.pdf")

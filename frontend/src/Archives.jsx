@@ -1,72 +1,101 @@
 import { useEffect, useState } from 'react'
+import { request } from './api'
 
 function formatDate(iso) {
-  return new Date(iso).toLocaleString()
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-function Archives() {
+export default function Archives({ version }) {
   const [incidents, setIncidents] = useState(null)
   const [error, setError] = useState(null)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    fetch('/incidents')
-      .then((res) => res.json())
-      .then(setIncidents)
-      .catch((err) => setError(String(err)))
-  }, [])
+    let cancelled = false
+    request('/incidents')
+      .then((rows) => {
+        if (cancelled) return
+        setIncidents(Array.isArray(rows) ? rows : [])
+        setError(null)
+      })
+      .catch((err) => {
+        if (!cancelled) setError(`Couldn’t load past investigations. ${err.message}`)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [version, attempt])
 
   return (
-    <section className="glass-panel archives-panel reveal-up active">
-      <h2>Archives</h2>
-      <p className="panel-subtitle">Every investigation run so far, newest first.</p>
+    <section className="section" id="archives">
+      <div className="section-head">
+        <h2>Past investigations</h2>
+        <p>Every clip run through the engine, newest first. Reports stay available to download.</p>
+      </div>
 
-      {error && <p className="error">{error}</p>}
-      {incidents === null && !error && <p className="mono">Loading…</p>}
-      {incidents?.length === 0 && <p className="mono">No investigations yet.</p>}
+      <div className="archive card">
+        {error && (
+          <div className="notice notice-error" role="alert">
+            <p>{error}</p>
+            <button type="button" className="text-button" onClick={() => setAttempt((a) => a + 1)}>
+              Try again
+            </button>
+          </div>
+        )}
+        {!error && incidents === null && <p className="muted">Loading investigations…</p>}
+        {incidents?.length === 0 && (
+          <p className="muted">
+            No investigations yet. <a href="#investigate">Upload your first clip</a> to see it here.
+          </p>
+        )}
 
-      {incidents && incidents.length > 0 && (
-        <div className="archives-table-wrap">
-          <table className="archives-table">
-            <thead>
-              <tr>
-                <th>Incident</th>
-                <th>Clip</th>
-                <th>Device</th>
-                <th>Tracked</th>
-                <th>Status</th>
-                <th>Report</th>
-              </tr>
-            </thead>
-            <tbody>
-              {incidents.map((row) => (
-                <tr key={row.incident_id}>
-                  <td className="mono">
-                    <div>{row.incident_id.slice(0, 8)}…</div>
-                    <div className="dim">{formatDate(row.created_at)}</div>
-                  </td>
-                  <td>{row.original_filename ?? '—'}</td>
-                  <td className="mono">{row.device_id ?? '—'}</td>
-                  <td>{row.num_tracks ?? '—'}</td>
-                  <td>
-                    <span className={`status status-${row.job_status}`}>{row.job_status ?? 'unknown'}</span>
-                  </td>
-                  <td>
-                    {row.report_available ? (
-                      <a className="link" href={`/incidents/${row.incident_id}/report`} target="_blank" rel="noreferrer">
-                        Download
-                      </a>
-                    ) : (
-                      <span className="dim">—</span>
-                    )}
-                  </td>
+        {incidents?.length > 0 && (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Incident</th>
+                  <th scope="col">Clip</th>
+                  <th scope="col">Device</th>
+                  <th scope="col" className="num">
+                    Tracked
+                  </th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Report</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+              </thead>
+              <tbody>
+                {incidents.map((row) => (
+                  <tr key={row.incident_id}>
+                    <td>
+                      <span className="mono">{String(row.incident_id).slice(0, 8)}</span>
+                      <span className="muted cell-sub">{formatDate(row.created_at)}</span>
+                    </td>
+                    <td>{row.original_filename ?? '—'}</td>
+                    <td className="mono">{row.device_id ?? '—'}</td>
+                    <td className="num">{row.num_tracks ?? '—'}</td>
+                    <td>
+                      <span className={`status status-${row.job_status ?? 'unknown'}`}>
+                        {row.job_status ?? 'unknown'}
+                      </span>
+                    </td>
+                    <td>
+                      {row.report_available ? (
+                        <a href={`/incidents/${row.incident_id}/report`} target="_blank" rel="noreferrer">
+                          Download PDF
+                        </a>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </section>
   )
 }
-
-export default Archives

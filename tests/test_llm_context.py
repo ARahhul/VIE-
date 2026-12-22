@@ -48,3 +48,32 @@ def test_context_summary_handles_missing_tracks_and_kinematics():
     context = build_context_summary(None, [], {"start_s": None, "end_s": None, "source": "none"})
     assert context["num_tracked_objects"] == 0
     assert context["tracked_objects"] == []
+
+
+def test_context_marks_event_presence_position_and_drops_flicker(tmp_path):
+    tracks = [
+        # track 1: in the event window, centre of frame, box growing (approaching)
+        {"frame_index": i, "timestamp_s": i / 10.0, "track_id": 1, "class_id": 2, "class_name": "car",
+         "bbox": [300 - i, 200 - i, 340 + i, 240 + i], "confidence": 0.9}
+        for i in range(30, 60)
+    ] + [
+        # track 2: two detections only — detector flicker
+        {"frame_index": i, "timestamp_s": i / 10.0, "track_id": 2, "class_id": 0, "class_name": "pedestrian",
+         "bbox": [10, 10, 20, 40], "confidence": 0.4}
+        for i in range(2)
+    ]
+    path = tmp_path / "tracks.json"
+    path.write_text(json.dumps(tracks))
+
+    ctx = build_context_summary(
+        str(path), [], {"start_s": 4.0, "end_s": 5.5, "center_s": 4.5, "source": "sensor_log"},
+        clip={"duration_s": 10.0, "fps": 10.0, "width": 640, "height": 480},
+    )
+
+    assert ctx["num_short_tracks_dropped"] == 1
+    assert [r["track_id"] for r in ctx["tracked_objects"]] == [1]
+    row = ctx["tracked_objects"][0]
+    assert row["visible_in_event_window"] is True
+    assert row["position_at_event"].startswith("centre")
+    assert "approaching" in row["apparent_motion_at_event"]
+    assert "No speed estimates" in ctx["speed_reliability"]

@@ -22,6 +22,9 @@ class ReportJobOut(BaseModel):
     incident_id: str
     status: str
     error: str | None
+    error_code: str | None = None
+    error_stage: str | None = None
+    warnings: list[str] = []
     created_at: datetime
     updated_at: datetime
 

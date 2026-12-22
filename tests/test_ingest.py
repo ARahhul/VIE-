@@ -31,7 +31,7 @@ def test_ingest_valid_clip_queues_and_completes_job(client, tmp_path):
     clip = _make_clip(tmp_path / "clip.mp4")
 
     with clip.open("rb") as f:
-        resp = client.post("/ingest", files={"video": ("clip.mp4", f, "video/mp4")}, data={"device_id": "vn-001"})
+        resp = client.post("/ingest", files={"video": ("clip.mp4", f, "video/mp4")}, data={"device_id": "vn-001", "incident_time": "1"})
 
     assert resp.status_code == 200
     body = resp.json()
@@ -55,7 +55,7 @@ def test_list_incidents_reflects_uploaded_clips(client, tmp_path):
     clip = _make_clip(tmp_path / "clip.mp4")
 
     with clip.open("rb") as f:
-        resp = client.post("/ingest", files={"video": ("clip.mp4", f, "video/mp4")}, data={"device_id": "vn-002"})
+        resp = client.post("/ingest", files={"video": ("clip.mp4", f, "video/mp4")}, data={"device_id": "vn-002", "incident_time": "1"})
     incident_id = resp.json()["incident_id"]
 
     listing = client.get("/incidents").json()

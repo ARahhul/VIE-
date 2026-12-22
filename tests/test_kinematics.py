@@ -80,3 +80,25 @@ def test_fuse_absolute_speed_flags_vision_only_without_sensor_log():
     result = fuse_absolute_speed(relative, None)
     assert result[0].method == "vision-only"
     assert result[0].confidence == "low"
+
+
+def test_relative_motion_measures_over_a_span_to_suppress_jitter():
+    # A stationary car whose box jitters +/-3 px every frame at 30 fps.
+    tracks = [
+        TrackPoint(i, i / 30.0, 1, 2, "car", [100 + (3 if i % 2 else -3), 100, 140, 140], 0.9)
+        for i in range(60)
+    ]
+    points = compute_relative_motion(tracks, frame_width=1000)
+    assert points
+    # Frame-to-frame this jitter reads as ~2 m/s; over a 0.5 s span it is ~0.1 m/s.
+    assert max(p.speed_mps for p in points) < 0.3
+
+
+def test_relative_motion_does_not_measure_across_a_lost_track():
+    tracks = [
+        TrackPoint(0, 0.0, 1, 2, "car", [0, 100, 20, 140], 0.9),
+        TrackPoint(1, 0.6, 1, 2, "car", [1, 100, 21, 140], 0.9),
+        TrackPoint(100, 5.0, 1, 2, "car", [900, 100, 920, 140], 0.9),
+    ]
+    points = compute_relative_motion(tracks, frame_width=1000)
+    assert all(p.t < 1.0 for p in points)

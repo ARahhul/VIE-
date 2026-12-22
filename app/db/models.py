@@ -80,8 +80,12 @@ class VideoAsset(Base):
     # Phase 5 — event window
     event_window_start_s: Mapped[float | None] = mapped_column(Float, nullable=True)
     event_window_end_s: Mapped[float | None] = mapped_column(Float, nullable=True)
-    event_window_source: Mapped[str | None] = mapped_column(String, nullable=True)  # sensor_log | optical_flow_residual | none
+    event_window_source: Mapped[str | None] = mapped_column(String, nullable=True)  # sensor_log | user
     event_window_confidence: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The accident moment in the uploaded clip, and where that time came from.
+    incident_time_s: Mapped[float | None] = mapped_column(Float, nullable=True)
+    incident_time_source: Mapped[str | None] = mapped_column(String, nullable=True)  # sensor_log | user
+    impact_peak_g: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     # Phase 6 — video-LLM narrative (graceful no-op without a configured backend)
     narrative_path: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -121,7 +125,9 @@ class ReportJob(Base):
     incident_id: Mapped[str] = mapped_column(String, ForeignKey("incidents.id"))
 
     status: Mapped[str] = mapped_column(String, default="queued")  # queued|running|completed|failed
-    error: Mapped[str | None] = mapped_column(String, nullable=True)
+    error: Mapped[str | None] = mapped_column(String, nullable=True)  # sentence for people
+    error_code: Mapped[str | None] = mapped_column(String, nullable=True)  # stable code for programs
+    error_stage: Mapped[str | None] = mapped_column(String, nullable=True)  # pipeline stage that failed
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)

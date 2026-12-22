@@ -58,6 +58,8 @@ def test_graph_invoke_creates_its_own_incident_directory(tmp_path):
             "video_path": str(clip),
             "sensor_log_path": None,
             "device_id": None,
+            "incident_time_s": 1.0,
+            "incident_time_source": "user",
         }
 
         result = compiled_graph.invoke(state)

@@ -4,134 +4,155 @@
 <meta charset="utf-8">
 <title>VigilNetra Investigation Report — {{ ctx.incident_id }}</title>
 <style>
-  body { font-family: Helvetica, Arial, sans-serif; font-size: 11pt; color: #1a1a1a; margin: 2em; }
-  h1 { font-size: 18pt; border-bottom: 2px solid #1F4E79; padding-bottom: 6px; }
-  h2 { font-size: 13pt; color: #1F4E79; margin-top: 1.6em; }
-  /* table-layout: fixed matters more than usual here — without it,
-     xhtml2pdf (the Windows-dev fallback when WeasyPrint's native libs
-     aren't installed) computes pathologically narrow columns for
-     multi-column tables and wraps every cell one word per line. */
-  table { width: 100%; border-collapse: collapse; margin-top: 0.5em; table-layout: fixed; }
-  /* box-sizing: border-box matters here — without it, each cell's border
-     and padding add on top of its percentage width instead of being
-     included within it, and that adds up across a 6-7 column table into a
-     real overflow past the page edge (verified: "Confidence" column
-     header clipped in the rendered PDF). */
-  th, td { box-sizing: border-box; border: 1px solid #ccc; padding: 6px 8px; text-align: left; font-size: 9.5pt; white-space: normal; word-wrap: break-word; }
-  th { background: #DCE6F1; }
-  .disclaimer { margin-top: 2em; padding: 10px; border: 1px solid #d99; background: #fff4f4; font-size: 9pt; }
-  .gap-note { font-style: italic; color: #555; }
-  .evidence-frame { display: inline-block; margin: 6px; text-align: center; }
-  .evidence-frame img { max-width: 220px; border: 1px solid #999; }
-  .confidence-high { color: #146c2e; }
-  .confidence-medium { color: #8a6d00; }
-  .confidence-low { color: #b3261e; }
-  /* Claim cards, not a table, for the Event Timeline: xhtml2pdf (the
-     Windows-dev fallback renderer) reliably breaks free-form sentences one
-     word per line once a table column gets narrow — verified on real
-     narrative output, not just short test strings; a fixed-width fix that
-     worked for one clip's phrasing broke again on a longer one. A
-     paragraph in a full-width block wraps correctly in every renderer;
-     only ultra-narrow table cells are the problem, so the fix is to stop
-     putting free text in one. */
-  .claim-card { border: 1px solid #ccc; border-radius: 4px; padding: 10px 14px; margin: 0.6em 0; }
-  .claim-header { font-size: 9pt; color: #555; margin-bottom: 6px; font-weight: bold; }
-  .claim-card p { margin: 4px 0; font-size: 10pt; }
-  .claim-card .label { font-weight: bold; color: #1F4E79; }
+  /* Written for both WeasyPrint and the xhtml2pdf fallback: plain block
+     layout and fixed-layout tables only. xhtml2pdf has no flexbox/grid and
+     wraps free text one word per line in narrow table cells, so long text
+     lives in full-width blocks, never in table columns. */
+  @page { size: A4; margin: 18mm 16mm 20mm 16mm;
+          @frame footer { -pdf-frame-content: footer; bottom: 8mm; height: 10mm; left: 16mm; right: 16mm; } }
+  body { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; line-height: 1.45; color: #1c2329; }
+  h1 { font-size: 20pt; font-weight: normal; margin: 0 0 2px 0; color: #0b2a36; }
+  .subtitle { color: #5b6b73; font-size: 9.5pt; margin: 0 0 14px 0; }
+  h2 { font-size: 12.5pt; color: #0b2a36; margin: 20px 0 8px 0; padding-bottom: 4px; border-bottom: 1.5px solid #1f5f73; }
+  p { margin: 0 0 6px 0; }
+  .muted { color: #5b6b73; }
+  .small { font-size: 8.5pt; }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  th, td { box-sizing: border-box; padding: 5px 7px; text-align: left; vertical-align: top; font-size: 9pt; word-wrap: break-word; }
+  .kv td { border-bottom: 0.6pt solid #dde5e9; }
+  .kv td.k { color: #5b6b73; }
+  .grid th { background: #e8f0f3; color: #0b2a36; font-weight: bold; border-bottom: 1pt solid #1f5f73; }
+  .grid td { border-bottom: 0.6pt solid #dde5e9; }
+  .num { text-align: right; }
+
+  .glance { background: #f3f7f9; border: 0.8pt solid #d3e0e6; padding: 8px 10px; }
+  .glance td { font-size: 9.5pt; }
+  .glance .v { font-weight: bold; color: #0b2a36; }
+  .contact-yes { color: #b3261e; }
+  .contact-no { color: #146c2e; }
+  .contact-uncertain { color: #8a6d00; }
+
+  .summary { font-size: 10.5pt; }
+
+  /* A table, not a bordered div: xhtml2pdf draws a div's left border
+     line by line, leaving a broken bar. */
+  .event { margin: 0 0 8px 0; }
+  .event td.bar { background: #1f5f73; padding: 0; }
+  .event.unverified td.bar { background: #b3261e; }
+  .event td.body { padding: 2px 0 2px 10px; }
+  .event-head { font-size: 9pt; color: #5b6b73; margin-bottom: 2px; }
+  .event-head b { color: #0b2a36; }
+  .event-what { font-size: 10pt; margin-bottom: 2px; }
+  .event-meta { font-size: 8.5pt; color: #5b6b73; }
+  .flag { font-size: 8.5pt; color: #b3261e; }
+  .conf-high { color: #146c2e; font-weight: bold; }
+  .conf-medium { color: #8a6d00; font-weight: bold; }
+  .conf-low { color: #b3261e; font-weight: bold; }
+
+  .frame { margin: 0 0 10px 0; }
+  .frame img { width: 400pt; border: 0.6pt solid #b9c7cd; }
+  .frame-caption { font-size: 8.5pt; color: #5b6b73; margin-top: 2px; }
+
+  ul { margin: 0; padding-left: 16px; }
+  li { margin-bottom: 4px; }
+  .gap { color: #5b6b73; font-style: italic; }
+  .disclaimer { margin-top: 18px; padding: 8px 10px; border: 0.8pt solid #e0b4ae; background: #fdf4f3; font-size: 8.5pt; }
+  #footer { font-size: 7.5pt; color: #8a989e; }
 </style>
 </head>
 <body>
+  <div id="footer">VigilNetra investigation report for incident {{ ctx.incident_id }}. AI-assisted draft, not a certified forensic document.</div>
+
   <h1>VigilNetra Investigation Report</h1>
-  <p>Incident: {{ ctx.incident_id }}</p>
+  <p class="subtitle">Generated {{ ctx.generated_at }}. All times are minutes:seconds into the uploaded clip.</p>
 
-  <h2>Executive Summary</h2>
-  <p>{{ ctx.executive_summary }}</p>
+  <h2>Case details</h2>
+  <table class="kv">
+    {% for k, v in ctx.case_details %}
+    <tr><td class="k" width="28%">{{ k }}</td><td width="72%">{{ v }}</td></tr>
+    {% endfor %}
+  </table>
 
-  <h2>Event Timeline</h2>
-  {% if ctx.event_timeline %}
-  {% for claim in ctx.event_timeline %}
-  <div class="claim-card">
-    <div class="claim-header">
-      {{ "%.1f"|format(claim.when_start_s) }}s&ndash;{{ "%.1f"|format(claim.when_end_s) }}s
-      &middot; {{ claim.who }}
-      &middot; confidence: <span class="confidence-{{ claim.confidence }}">{{ claim.confidence }}</span>
-    </div>
-    <p><span class="label">What:</span> {{ claim.what }}</p>
-    <p><span class="label">Where:</span> {{ claim.where }}</p>
-    <p><span class="label">How:</span> {{ claim.how }}</p>
+  <h2>Findings at a glance</h2>
+  <div class="glance">
+    <table>
+      {% for k, v in ctx.at_a_glance %}
+      <tr>
+        <td width="28%">{{ k }}</td>
+        <td width="72%" class="v{% if k == 'Contact visible' and ctx.contact_label %} contact-{{ ctx.contact_label|lower }}{% endif %}">{{ v }}</td>
+      </tr>
+      {% endfor %}
+    </table>
   </div>
-  {% endfor %}
+
+  <h2>Summary</h2>
+  <p class="summary">{{ ctx.executive_summary }}</p>
+
+  <h2>Sequence of events</h2>
+  {% if ctx.timeline %}
+    {% for e in ctx.timeline %}
+    <table class="event{% if not e.verified %} unverified{% endif %}"><tr><td class="bar" width="1%"></td><td class="body" width="99%">
+      <div class="event-head">
+        <b>{{ e.start }}{% if e.end != e.start %} – {{ e.end }}{% endif %}</b> &nbsp; <b>{{ e.who }}</b>{% if e.track %} <span class="small">({{ e.track }})</span>{% endif %} &nbsp;
+        <span class="conf-{{ e.confidence }}">{{ e.confidence|capitalize }} confidence</span>
+      </div>
+      <div class="event-what">{{ e.what }}</div>
+      <div class="event-meta">
+        {% if e.where %}Where: {{ e.where }}. {% endif %}{% if e.how %}How: {{ e.how }}.{% endif %}
+        {% if e.evidence %} Seen at {{ e.evidence }}.{% endif %}
+      </div>
+      {% if not e.verified %}<div class="flag">Unverified: {{ e.note }}.</div>{% endif %}
+    </td></tr></table>
+    {% endfor %}
   {% else %}
-  <p class="gap-note">No timestamped event narrative is available for this report.</p>
+    <p class="gap">No timestamped account of events is available for this report.</p>
   {% endif %}
 
-  <h2>Vehicle Kinematics</h2>
+  <h2>Road users and speeds</h2>
   {% if ctx.kinematics %}
-  <table>
+  <table class="grid">
     <tr>
-      <th width="15%">Actor</th><th width="14%">Class</th>
-      <th width="10%">Min (m/s)</th><th width="10%">Max (m/s)</th><th width="11%">Mean (m/s)</th>
-      <th width="18%">Method</th><th width="14%">Confidence</th>
+      <th width="15%">Road user</th><th width="15%">Type</th><th width="18%">Seen</th>
+      <th width="11%" class="num">Typical km/h</th><th width="11%" class="num">Range km/h</th>
+      <th width="18%">Method</th><th width="12%">Confidence</th>
     </tr>
-    {% for row in ctx.kinematics %}
+    {% for r in ctx.kinematics %}
     <tr>
-      <td width="15%">{{ row.actor }}</td>
-      <td width="14%">{{ row.class_name or "-" }}</td>
-      <td width="10%">{{ "%.1f"|format(row.min_speed_mps) }}</td>
-      <td width="10%">{{ "%.1f"|format(row.max_speed_mps) }}</td>
-      <td width="11%">{{ "%.1f"|format(row.mean_speed_mps) }}</td>
-      <td width="18%">{{ row.method }}</td>
-      <td width="14%" class="confidence-{{ row.confidence }}">{{ row.confidence }}</td>
+      <td width="15%">{{ r.label }}{% if r.track_note %}<br><span class="muted small">{{ r.track_note }}</span>{% endif %}</td>
+      <td width="15%">{{ r.class_name or "–" }}</td>
+      <td width="18%">{{ r.seen or "–" }}</td>
+      <td width="11%" class="num">{{ r.kmh(r.median_speed_mps if r.median_speed_mps is not none else r.mean_speed_mps) }}</td>
+      <td width="11%" class="num">{{ r.kmh(r.min_speed_mps) }}–{{ r.kmh(r.max_speed_mps) }}</td>
+      <td width="18%">{{ r.method_label }}</td>
+      <td width="12%" class="conf-{{ r.confidence }}">{{ r.confidence|capitalize }}</td>
     </tr>
     {% endfor %}
   </table>
+  <p class="muted small">
+    Typical speed is the median over the time each road user was tracked.
+    {% if ctx.kinematics_omitted %}{{ ctx.kinematics_omitted }} more road user{{ "s" if ctx.kinematics_omitted != 1 }}, seen only briefly or far from the impact, {{ "are" if ctx.kinematics_omitted != 1 else "is" }} left out.{% endif %}
+  </p>
   {% else %}
-  <p class="gap-note">No kinematics data is available for this report.</p>
+  <p class="gap">No speed data is available for this report.</p>
   {% endif %}
 
-  <h2>Contributing Factors</h2>
-  {% if ctx.contributing_factors %}
-  <ul>{% for f in ctx.contributing_factors %}<li>{{ f }}</li>{% endfor %}</ul>
-  {% else %}
-  <p class="gap-note">No contributing factors were derived for this report.</p>
-  {% endif %}
-
-  <h2>Driver State Observations</h2>
-  {% if ctx.driver_state_observations %}
-  <ul>{% for o in ctx.driver_state_observations %}<li>{{ o }}</li>{% endfor %}</ul>
-  {% else %}
-  <p class="gap-note">{{ ctx.driver_state_note }}</p>
-  {% endif %}
-
-  <h2>Evidence Frames</h2>
+  <h2>Frames around the accident</h2>
   {% if ctx.evidence_frames %}
-  <div>
-    {% for frame in ctx.evidence_frames %}
-    <div class="evidence-frame">
-      <img src="{{ frame.image_path }}">
-      <div>track {{ frame.track_id }} @ {{ "%.1f"|format(frame.timestamp_s) }}s</div>
+    {% for f in ctx.evidence_frames %}
+    <div class="frame">
+      <img src="{{ f.image_path }}">
+      <div class="frame-caption">{{ f.label }}, {{ "%d:%04.1f"|format((f.timestamp_s // 60)|int, f.timestamp_s % 60) }}. Boxes show tracked road users; the numbers match the track numbers in the sequence of events.</div>
     </div>
     {% endfor %}
-  </div>
   {% else %}
-  <p class="gap-note">No evidence frames were extracted for this report.</p>
+  <p class="gap">No frames could be extracted for this report.</p>
   {% endif %}
 
-  <h2>Confidence Appendix</h2>
-  {% if ctx.confidence_appendix %}
-  <table>
-    <tr><th width="52%">Claim</th><th width="16%">Confidence</th><th width="32%">Source module</th></tr>
-    {% for entry in ctx.confidence_appendix %}
-    <tr>
-      <td width="52%">{{ entry.claim }}</td>
-      <td width="16%" class="confidence-{{ entry.confidence }}">{{ entry.confidence }}</td>
-      <td width="32%">{{ entry.source_module }}</td>
-    </tr>
-    {% endfor %}
-  </table>
-  {% else %}
-  <p class="gap-note">No claims to map to confidence levels.</p>
-  {% endif %}
+  <h2>Method and limitations</h2>
+  <ul>
+    {% for n in ctx.limitations %}<li>{{ n }}</li>{% endfor %}
+  </ul>
 
   <div class="disclaimer">{{ ctx.disclaimer }}</div>
 </body>

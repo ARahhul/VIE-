@@ -35,3 +35,4 @@ def configure_tracing() -> None:
         os.environ["LANGFUSE_PUBLIC_KEY"] = settings.langfuse_public_key
         os.environ["LANGFUSE_SECRET_KEY"] = settings.langfuse_secret_key
         os.environ["LANGFUSE_HOST"] = settings.langfuse_host
+        os.environ["LANGFUSE_SAMPLE_RATE"] = str(settings.langfuse_sample_rate)

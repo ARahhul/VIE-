@@ -11,6 +11,8 @@ export default defineConfig({
       '/incidents': 'http://localhost:8007',
       '/device-profiles': 'http://localhost:8007',
       '/health': 'http://localhost:8007',
+      '/docs': 'http://localhost:8007',
+      '/openapi.json': 'http://localhost:8007',
     },
   },
 })

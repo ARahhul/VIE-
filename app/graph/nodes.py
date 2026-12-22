@@ -1,26 +1,75 @@
 import json
+import logging
+from dataclasses import asdict
 from pathlib import Path
 
 import cv2
 from langfuse.decorators import langfuse_context
 
 from app.core.config import settings
+from app.core.errors import PipelineError, describe_llm_error, stage_failure
 from app.db.base import SessionLocal
 from app.db.models import DeviceProfile, VideoAsset
-from app.events.event_window import select_event_window
+from app.events.event_window import window_around
 from app.graph.state import InvestigationState
 from app.kinematics.absolute import fuse_absolute_speed
 from app.kinematics.ego import compute_ego_motion
 from app.kinematics.relative import compute_relative_motion
-from app.kinematics.sensor_log import load_sensor_log
+from app.kinematics.sensor_log import SensorLogError, load_sensor_log
 from app.llm.backends import get_backend
 from app.llm.context import build_context_summary
 from app.llm.schemas import InvestigationNarrative
 from app.perception.detect_track import detect_and_track, load_tracks
+from app.preprocessing.cut import cut_segment, render_llm_parts
 from app.preprocessing.pipeline import run_quality_gate
 from app.report.build import build_report_context
 from app.report.render import render_html, render_pdf
 from app.verification.claims import verify_narrative
+
+
+logger = logging.getLogger("vie.pipeline")
+
+
+def _fail(state: InvestigationState, stage: str, exc: BaseException) -> InvestigationState:
+    """Record a failed stage: a readable message for the job, full detail in the log."""
+    if isinstance(exc, PipelineError):
+        logger.warning("incident %s: %s rejected input: %s", state.get("incident_id"), stage, exc.message)
+    else:
+        logger.error("incident %s: %s failed", state.get("incident_id"), stage, exc_info=exc)
+    return {**state, **stage_failure(stage, exc)}
+
+
+def _clip_info(video_path: str) -> dict:
+    cap = cv2.VideoCapture(video_path)
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
+        frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        return {
+            "duration_s": round(frame_count / fps, 2) if fps > 0 else 0.0,
+            "fps": round(fps, 2),
+            "width": int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+            "height": int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+        }
+    finally:
+        cap.release()
+
+
+def _track_drawer(tracks):
+    from app.llm.backends import _draw_tracks
+
+    by_frame: dict[int, list] = {}
+    for t in tracks:
+        by_frame.setdefault(t.frame_index, []).append(t)
+    return lambda frame, idx: _draw_tracks(frame, by_frame.get(idx, []))
+
+
+def _load_samples(state: InvestigationState):
+    if not state.get("sensor_log_path"):
+        return None
+    try:
+        return load_sensor_log(state["sensor_log_path"])
+    except SensorLogError as exc:
+        raise PipelineError("invalid_sensor_log", f"The sensor log can't be used: {exc}") from exc
 
 
 def ingest_node(state: InvestigationState) -> InvestigationState:
@@ -73,24 +122,28 @@ def quality_gate_node(state: InvestigationState) -> InvestigationState:
             "was_upscaled": result.was_upscaled,
         }
     except Exception as exc:  # noqa: BLE001 - surfaced via state, job worker marks the job failed
-        return {**state, "error": f"quality_gate failed: {exc}"}
+        return _fail(state, "quality_gate", exc)
     finally:
         db.close()
 
 
 def event_detection_node(state: InvestigationState) -> InvestigationState:
-    """Selects the event window: sensor-log impact timestamp when available
-    (exact, hard trigger), optical-flow-residual spike as the fallback.
-    """
+    """Places the analysis window around the accident: PRE_S before to POST_S
+    after. The accident time was fixed at upload, from the sensor log's
+    impact spike or from the time the uploader entered."""
     if state.get("error"):
         return state
 
     db = SessionLocal()
     try:
-        samples = load_sensor_log(state["sensor_log_path"]) if state.get("sensor_log_path") else None
-        video_path = state.get("processed_video_path") or state["video_path"]
-
-        window = select_event_window(video_path, samples)
+        incident_t = state.get("incident_time_s")
+        if incident_t is None:
+            raise PipelineError(
+                "incident_time_required",
+                "The accident time is unknown, so there is no window to analyse. Upload the clip again with its sensor log or the accident time.",
+            )
+        duration_s = _clip_info(state["video_path"])["duration_s"]
+        window = window_around(incident_t, duration_s, state.get("incident_time_source") or "user")
 
         video_asset = db.get(VideoAsset, state["video_asset_id"])
         if video_asset is not None:
@@ -104,13 +157,52 @@ def event_detection_node(state: InvestigationState) -> InvestigationState:
             **state,
             "event_window_start_s": window.start_s,
             "event_window_end_s": window.end_s,
+            "event_window_center_s": window.center_s,
             "event_window_source": window.source,
             "event_window_confidence": window.confidence,
         }
     except Exception as exc:  # noqa: BLE001 - surfaced via state, job worker marks the job failed
-        return {**state, "error": f"event_detection failed: {exc}"}
+        return _fail(state, "event_detection", exc)
     finally:
         db.close()
+
+
+def segment_node(state: InvestigationState) -> InvestigationState:
+    """Cuts the clip to the event window; everything after this node sees only
+    the cut. Times downstream are seconds from the start of the cut, so the
+    window and the sensor log are shifted onto that timeline too, and
+    segment_offset_s records how to map back to the uploaded clip."""
+    if state.get("error"):
+        return state
+
+    try:
+        incident_dir = settings.upload_dir / state["incident_id"]
+        incident_dir.mkdir(parents=True, exist_ok=True)
+        offset = state["event_window_start_s"]
+        segment_path = str(incident_dir / "segment.mp4")
+        cut_segment(state["video_path"], segment_path, offset, state["event_window_end_s"])
+
+        sensor_log_path = state.get("sensor_log_path")
+        if sensor_log_path:
+            shifted = [
+                {**asdict(s), "t": round(s.t - offset, 4)} for s in _load_samples(state)
+            ]
+            sensor_log_path = str(incident_dir / "sensor_log_segment.json")
+            with open(sensor_log_path, "w") as f:
+                json.dump(shifted, f)
+
+        return {
+            **state,
+            "source_video_path": state["video_path"],
+            "video_path": segment_path,
+            "sensor_log_path": sensor_log_path,
+            "segment_offset_s": offset,
+            "event_window_start_s": 0.0,
+            "event_window_end_s": round(state["event_window_end_s"] - offset, 3),
+            "event_window_center_s": round(state["event_window_center_s"] - offset, 3),
+        }
+    except Exception as exc:  # noqa: BLE001 - surfaced via state, job worker marks the job failed
+        return _fail(state, "segment", exc)
 
 
 def detect_and_track_node(state: InvestigationState) -> InvestigationState:
@@ -139,7 +231,7 @@ def detect_and_track_node(state: InvestigationState) -> InvestigationState:
 
         return {**state, "tracks_path": summary.tracks_path, "num_tracks": summary.num_tracks}
     except Exception as exc:  # noqa: BLE001 - surfaced via state, job worker marks the job failed
-        return {**state, "error": f"detect_and_track failed: {exc}"}
+        return _fail(state, "detect_and_track", exc)
     finally:
         db.close()
 
@@ -167,8 +259,7 @@ def kinematics_node(state: InvestigationState) -> InvestigationState:
 
         ego_points = None
         if state.get("sensor_log_path"):
-            samples = load_sensor_log(state["sensor_log_path"])
-            ego_points = compute_ego_motion(samples)
+            ego_points = compute_ego_motion(_load_samples(state))
 
         absolute_points = fuse_absolute_speed(relative_points, ego_points)
 
@@ -211,7 +302,7 @@ def kinematics_node(state: InvestigationState) -> InvestigationState:
             "kinematics_method": method_summary,
         }
     except Exception as exc:  # noqa: BLE001 - surfaced via state, job worker marks the job failed
-        return {**state, "error": f"kinematics failed: {exc}"}
+        return _fail(state, "kinematics", exc)
     finally:
         db.close()
 
@@ -236,18 +327,29 @@ def video_llm_reasoning_node(state: InvestigationState) -> InvestigationState:
     db = SessionLocal()
     try:
         kinematics_path = state.get("kinematics_path")
-        kinematics_points = json.load(open(kinematics_path)) if kinematics_path else []
-        context = build_context_summary(
-            state.get("tracks_path"),
-            kinematics_points,
-            {
-                "start_s": state.get("event_window_start_s"),
-                "end_s": state.get("event_window_end_s"),
-                "source": state.get("event_window_source"),
-            },
-        )
+        kinematics_points = []
+        if kinematics_path:
+            with open(kinematics_path) as f:
+                kinematics_points = json.load(f)
         video_path = state.get("processed_video_path") or state["video_path"]
-        narrative = backend.reason(video_path, json.dumps(context))
+        event_window = {
+            "start_s": state.get("event_window_start_s"),
+            "end_s": state.get("event_window_end_s"),
+            "center_s": state.get("event_window_center_s"),
+            "source": state.get("event_window_source"),
+            "confidence": state.get("event_window_confidence"),
+        }
+        context = build_context_summary(
+            state.get("tracks_path"), kinematics_points, event_window, clip=_clip_info(video_path)
+        )
+        tracks = load_tracks(state["tracks_path"]) if state.get("tracks_path") else []
+        llm_video_parts = None
+        if backend.native_video:
+            parts_dir = settings.upload_dir / state["incident_id"] / "llm_video"
+            llm_video_parts = render_llm_parts(video_path, parts_dir, draw=_track_drawer(tracks))
+        narrative = backend.reason(
+            video_path, json.dumps(context), event_window=event_window, tracks=tracks, llm_video_parts=llm_video_parts
+        )
         langfuse_context.flush()  # short-lived callers (CLI/benchmark) may exit before the background batcher fires
 
         incident_dir = settings.upload_dir / state["incident_id"]
@@ -265,13 +367,19 @@ def video_llm_reasoning_node(state: InvestigationState) -> InvestigationState:
 
         return {**state, "narrative_path": str(narrative_path), "narrative_available": True, "narrative_error": None}
     except Exception as exc:  # noqa: BLE001 - non-fatal: report generation flags the gap instead
-        langfuse_context.flush()
+        code, message = describe_llm_error(exc)
+        logger.warning("incident %s: narrative skipped (%s)", state.get("incident_id"), code, exc_info=exc)
+        try:
+            langfuse_context.flush()
+        except Exception:  # noqa: BLE001 - tracing must never turn a skip into a failure
+            logger.debug("langfuse flush failed", exc_info=True)
+        db.rollback()
         video_asset = db.get(VideoAsset, state["video_asset_id"])
         if video_asset is not None:
             video_asset.narrative_available = False
-            video_asset.narrative_error = str(exc)
+            video_asset.narrative_error = message
             db.commit()
-        return {**state, "narrative_available": False, "narrative_error": str(exc)}
+        return {**state, "narrative_available": False, "narrative_error": message, "narrative_error_code": code}
     finally:
         db.close()
 
@@ -297,13 +405,9 @@ def claim_verification_node(state: InvestigationState) -> InvestigationState:
         known_track_ids = {t.track_id for t in tracks}
 
         video_path = state.get("processed_video_path") or state["video_path"]
-        cap = cv2.VideoCapture(video_path)
-        fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
-        frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
-        cap.release()
-        duration_s = frame_count / fps if fps > 0 else 0.0
+        duration_s = _clip_info(video_path)["duration_s"]
 
-        verified = verify_narrative(narrative, known_track_ids, duration_s)
+        verified = verify_narrative(narrative, known_track_ids, duration_s, tracks=tracks)
         with open(state["narrative_path"], "w") as f:
             f.write(verified.model_dump_json())
 
@@ -314,7 +418,7 @@ def claim_verification_node(state: InvestigationState) -> InvestigationState:
 
         return {**state, "narrative_verified": True}
     except Exception as exc:  # noqa: BLE001 - surfaced via state, job worker marks the job failed
-        return {**state, "error": f"claim_verification failed: {exc}"}
+        return _fail(state, "claim_verification", exc)
     finally:
         db.close()
 
@@ -328,7 +432,7 @@ def report_generation_node(state: InvestigationState) -> InvestigationState:
     try:
         video_asset = db.get(VideoAsset, state["video_asset_id"])
         if video_asset is None:
-            return {**state, "error": "report_generation failed: video_asset not found"}
+            return _fail(state, "report_generation", RuntimeError(f"video_asset {state['video_asset_id']} not found"))
 
         incident_dir = settings.upload_dir / state["incident_id"]
         incident_dir.mkdir(parents=True, exist_ok=True)
@@ -344,6 +448,6 @@ def report_generation_node(state: InvestigationState) -> InvestigationState:
 
         return {**state, "report_path": str(report_path)}
     except Exception as exc:  # noqa: BLE001 - surfaced via state, job worker marks the job failed
-        return {**state, "error": f"report_generation failed: {exc}"}
+        return _fail(state, "report_generation", exc)
     finally:
         db.close()
