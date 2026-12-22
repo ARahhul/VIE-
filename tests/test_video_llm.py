@@ -180,9 +180,9 @@ class _ByRequest:
 
 
 _PART_REPLY = (
-    '{"collision_observed": "no", "summary": "part", "claims": [{"who": "ego vehicle", "what": "drives", '
-    '"when_start_s": 1.0, "when_end_s": 2.0, "where": "lane", "how": "steady", "evidence_frames_s": [1.5], '
-    '"confidence": "medium"}]}'
+    '{"collision_observed": "no", "summary": "part at 1.0 s", "claims": [{"who": "ego vehicle", "what": "drives", '
+    '"when_start_s": 1.0, "when_end_s": 2.0, "where": "lane", "how": "steady from 1.0 s", "evidence_frames_s": [1.5], '
+    '"confidence": "medium"}], "notes": ["the model\'s own"]}'
 )
 
 
@@ -248,6 +248,8 @@ def test_failed_merge_falls_back_to_combining_parts(tmp_path):
 
     assert narrative.collision_observed == "no"
     assert [c.when_start_s for c in narrative.claims] == [1.0, 20.0]
+    assert narrative.summary == "part at 1.0 s" and narrative.claims[1].how == "steady from 20.0 s"
+    assert "didn't work" in narrative.notes[0] and narrative.text_on_window_time
 
 
 def test_render_llm_parts_splits_a_window_too_big_for_one_request(tmp_path, monkeypatch):

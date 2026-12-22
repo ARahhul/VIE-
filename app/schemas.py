@@ -17,6 +17,16 @@ class VideoAssetOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class StepOut(BaseModel):
+    """One stage of the pipeline, as shown to the person waiting for it."""
+
+    name: str
+    label: str
+    state: str  # waiting | running | done | failed
+    seconds: float | None = None  # how long it took, or has been running so far
+    share: float | None = None  # how much of a running stage is done, 0-1, when known
+
+
 class ReportJobOut(BaseModel):
     id: str
     incident_id: str
@@ -25,6 +35,7 @@ class ReportJobOut(BaseModel):
     error_code: str | None = None
     error_stage: str | None = None
     warnings: list[str] = []
+    steps: list[StepOut] = []
     created_at: datetime
     updated_at: datetime
 

@@ -12,6 +12,8 @@ class InvestigationState(TypedDict, total=False):
     incident_id: str
     job_id: str
     video_asset_id: str
+    work_dir: str | None  # where this run writes its files; None: next to the upload
+    keep_account: bool  # there is a report with a written account, which one without must not replace
     video_path: str  # after segment_node: the cut window, not the upload
     source_video_path: str | None  # the clip as uploaded
     segment_offset_s: float | None  # where the cut starts in the uploaded clip
@@ -45,6 +47,9 @@ class InvestigationState(TypedDict, total=False):
     narrative_error: str | None
     narrative_error_code: str | None
     narrative_verified: bool
+
+    driver_video_path: str | None  # the uploaded driver-facing clip, if any
+    driver_state_path: str | None
 
     report_path: str | None
 

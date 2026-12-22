@@ -11,8 +11,8 @@ from app.core.config import settings
 from app.core.errors import APIError
 from app.core.validation import validate_video_file
 from app.db.base import get_db
-from app.db.models import Incident, ReportJob, SensorLog, VideoAsset
-from app.jobs.queue import enqueue
+from app.db.models import DeviceProfile, Incident, ReportJob, SensorLog, VideoAsset
+from app.jobs.queue import enqueue, initial_state
 from app.kinematics.sensor_log import SensorLogError, detect_impact, load_sensor_log
 from app.schemas import IngestResponse
 
@@ -57,6 +57,14 @@ def _safe_filename(name: str | None, fallback_stem: str) -> str:
     return f"{stem}{suffix}"
 
 
+def _check_format(filename: str, problem: str) -> None:
+    allowed = settings.allowed_video_extensions
+    if Path(filename).suffix not in allowed:
+        raise APIError(
+            422, "unsupported_format", f"{problem} Upload one of: {', '.join(e.lstrip('.').upper() for e in allowed)}."
+        )
+
+
 async def _save_upload(upload: UploadFile, dest_path: Path, max_bytes: int, label: str) -> int:
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     size = 0
@@ -75,19 +83,19 @@ async def _save_upload(upload: UploadFile, dest_path: Path, max_bytes: int, labe
 async def ingest(
     video: UploadFile = File(...),
     sensor_log: UploadFile | None = File(None),
+    driver_video: UploadFile | None = File(None),
     device_id: str | None = Form(None),
     incident_time: str | None = Form(None),
     db: Session = Depends(get_db),
 ) -> IngestResponse:
     # Cheap checks first, before accepting up to 500 MB of upload.
     video_name = _safe_filename(video.filename, "clip")
-    allowed = settings.allowed_video_extensions
-    if Path(video_name).suffix not in allowed:
-        raise APIError(
-            422,
-            "unsupported_format",
-            f"Unsupported video format. Upload one of: {', '.join(e.lstrip('.').upper() for e in allowed)}.",
-        )
+    _check_format(video_name, "Unsupported video format.")
+    if driver_video is not None and not driver_video.filename:
+        driver_video = None
+    driver_name = f"driver_{_safe_filename(driver_video.filename, 'clip')}" if driver_video else None
+    if driver_name:
+        _check_format(driver_name, "Unsupported format of the driver camera clip.")
     if sensor_log is not None and not sensor_log.filename:
         sensor_log = None  # browsers send an empty part when no file was chosen
     sensor_name = _safe_filename(sensor_log.filename, "sensor_log") if sensor_log else None
@@ -107,6 +115,9 @@ async def ingest(
     if device_id and len(device_id) > 100:
         raise APIError(422, "invalid_device_id", "The device ID must be 100 characters or fewer.")
 
+    if device_id and db.get(DeviceProfile, device_id) is None:
+        db.add(DeviceProfile(device_id=device_id))  # nothing measured yet; the Cameras page can fill it in
+        db.flush()
     incident = Incident(device_id=device_id)
     db.add(incident)
     db.flush()  # assign incident.id
@@ -152,6 +163,22 @@ async def ingest(
                 f"{where} ({_fmt(incident_t)}) is outside the clip, which is {_fmt(result.duration_s)} long.",
             )
 
+        driver_path: str | None = None
+        if driver_video is not None:
+            saved = incident_dir / driver_name
+            await _save_upload(driver_video, saved, settings.max_upload_size_bytes, "driver camera clip")
+            driver = validate_video_file(saved)
+            if not driver.is_valid:
+                raise APIError(422, "invalid_driver_video", f"The driver camera clip can't be used: {driver.error}.")
+            if driver.duration_s is not None and driver.duration_s < incident_t:
+                raise APIError(
+                    422,
+                    "driver_video_too_short",
+                    f"The driver camera clip is {_fmt(driver.duration_s)} long and ends before the accident "
+                    f"({_fmt(incident_t)}). It has to start at the same moment as the main clip.",
+                )
+            driver_path = str(saved)
+
         video_asset = VideoAsset(
             incident_id=incident.id,
             file_path=str(video_path),
@@ -166,9 +193,11 @@ async def ingest(
             incident_time_s=incident_t,
             incident_time_source=source,
             impact_peak_g=round(impact.peak_g, 2) if impact and impact.peak_g is not None else None,
+            driver_video_path=driver_path,
         )
         db.add(video_asset)
-        job = ReportJob(incident_id=incident.id, status="queued")
+        db.flush()  # assign video_asset.id
+        job = ReportJob(incident_id=incident.id, video_asset_id=video_asset.id, status="queued")
         db.add(job)
         db.commit()
         db.refresh(video_asset)
@@ -188,17 +217,6 @@ async def ingest(
             raise APIError(503, "database_error", "The server's database is unavailable. Try again shortly.") from exc
         raise
 
-    await enqueue(
-        {
-            "incident_id": incident.id,
-            "job_id": job.id,
-            "video_asset_id": video_asset.id,
-            "video_path": str(video_path),
-            "sensor_log_path": sensor_log_path,
-            "device_id": device_id,
-            "incident_time_s": incident_t,
-            "incident_time_source": source,
-        }
-    )
+    await enqueue(initial_state(video_asset, job, device_id, sensor_log_path))
 
     return IngestResponse(incident_id=incident.id, video_asset=video_asset, job=job)

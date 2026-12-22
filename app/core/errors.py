@@ -11,6 +11,7 @@ a sentence that says what went wrong and what to do about it.
 
 import json
 import logging
+import re
 import uuid
 
 from fastapi import FastAPI, Request
@@ -71,43 +72,57 @@ def stage_failure(stage: str, exc: BaseException) -> dict:
     }
 
 
-def describe_llm_error(exc: BaseException) -> tuple[str, str]:
-    """(code, message) for a failed narrative request. The investigation still
-    completes without a narrative, so the message explains the gap and the fix."""
+# Why there is no written account, for the person who uploaded the clip.
+LLM_MESSAGES = {
+    "llm_bad_output": "The model's answer wasn't in the expected format, even after asking it to correct it.",
+    "llm_auth": "The model provider rejected the API key. Check the key in the server's .env file.",
+    "llm_forbidden": "The API key isn't allowed to use this model. Check the account's model access.",
+    "llm_out_of_budget": (
+        "The budget or credit of the AI account is used up. Raise it on the provider's website, then run the investigation again."
+    ),
+    "llm_rate_limited": "The model provider is getting too many requests right now. Try again in a few minutes.",
+    "llm_timeout": "The model provider didn't answer in time. Try again, or use a shorter clip.",
+    "llm_unreachable": "The model provider couldn't be reached. Check the base URL and the server's network.",
+    "llm_model_not_found": "The provider doesn't recognise the configured model name. Check the model setting.",
+    "llm_request_too_large": "The video sent to the model was larger than the provider accepts. Try a shorter accident window.",
+    "llm_rejected": "The model provider rejected the request (for example, too many images or a context limit).",
+    "llm_provider_error": "The model provider had an internal error. Try again later.",
+    "llm_failed": "The narrative step failed because of an internal error.",
+}
+_NO_BUDGET = re.compile(r"insufficient[ _](?:quota|credit|balance|fund)|budget|out of credits?|billing", re.IGNORECASE)
+
+
+def _llm_error_code(exc: BaseException) -> str:
     try:
         import openai
     except ImportError:  # pragma: no cover - openai is a hard dependency
-        openai = None
+        return "llm_failed"
 
     if isinstance(exc, (json.JSONDecodeError, ValidationError)):
-        return "llm_bad_output", "The model's answer wasn't in the expected format, even after asking it to correct it."
-    if openai is not None:
-        if isinstance(exc, openai.AuthenticationError):
-            return "llm_auth", "The model provider rejected the API key. Check the key in the server's .env file."
-        if isinstance(exc, openai.PermissionDeniedError):
-            return "llm_forbidden", "The API key isn't allowed to use this model. Check the account's model access."
-        if isinstance(exc, openai.RateLimitError):
-            return (
-                "llm_rate_limited",
-                "The model provider is rate-limiting requests or the account is out of credits. Try again later.",
-            )
-        if isinstance(exc, openai.APITimeoutError):
-            return "llm_timeout", "The model provider didn't answer in time. Try again, or use a shorter clip."
-        if isinstance(exc, openai.APIConnectionError):
-            return "llm_unreachable", "The model provider couldn't be reached. Check the base URL and the server's network."
-        if isinstance(exc, openai.NotFoundError):
-            return "llm_model_not_found", "The provider doesn't recognise the configured model name. Check the model setting."
-        too_large = "too large" in str(exc).lower()
-        if isinstance(exc, openai.APIStatusError) and (exc.status_code == 413 or (exc.status_code == 400 and too_large)):
-            return (
-                "llm_request_too_large",
-                "The video sent to the model was larger than the provider accepts. Try a shorter accident window.",
-            )
-        if isinstance(exc, openai.BadRequestError):
-            return "llm_rejected", "The model provider rejected the request (for example, too many images or a context limit)."
-        if isinstance(exc, openai.APIStatusError) and exc.status_code >= 500:
-            return "llm_provider_error", "The model provider had an internal error. Try again later."
-    return "llm_failed", "The narrative step failed because of an internal error."
+        return "llm_bad_output"
+    if isinstance(exc, openai.APITimeoutError):
+        return "llm_timeout"
+    if isinstance(exc, openai.APIConnectionError):
+        return "llm_unreachable"
+    if not isinstance(exc, openai.APIStatusError):
+        return "llm_failed"
+    status, text = exc.status_code, str(exc)
+    # Providers and gateways answer an empty account with 402, 403 or 429.
+    if status == 402 or (status in (403, 429) and _NO_BUDGET.search(text)):
+        return "llm_out_of_budget"
+    if status == 413 or (status == 400 and "too large" in text.lower()):
+        return "llm_request_too_large"
+    known = {401: "llm_auth", 403: "llm_forbidden", 404: "llm_model_not_found", 429: "llm_rate_limited"}
+    if status in known:
+        return known[status]
+    return "llm_provider_error" if status >= 500 else "llm_rejected"
+
+
+def describe_llm_error(exc: BaseException) -> tuple[str, str]:
+    """(code, message) for a failed narrative request. The investigation still
+    completes without a narrative, so the message explains the gap and the fix."""
+    code = _llm_error_code(exc)
+    return code, LLM_MESSAGES[code]
 
 
 def _request_id(request: Request) -> str:

@@ -15,6 +15,7 @@ import cv2
 
 from app.core.config import settings
 from app.db.models import DeviceProfile
+from app.jobs import progress
 from app.preprocessing.framerate import normalize_frame_rate
 from app.preprocessing.quality import QualityReport, assess_quality
 from app.preprocessing.stabilize import stabilize_video
@@ -62,14 +63,17 @@ def run_quality_gate(
     upscale_scale: float = 2.0,
 ) -> QualityGateResult:
     quality_pre = assess_quality(input_path)
+    progress.report(1, 5)
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         undistorted_path = tmp / "undistorted.mp4"
         was_undistorted = undistort_video(input_path, str(undistorted_path), device_profile)
 
+        progress.report(2, 5)
         stabilized_path = tmp / "stabilized.mp4"
         stabilize_video(str(undistorted_path), str(stabilized_path))
+        progress.report(3, 5)
 
         was_upscaled = quality_pre.needs_upscale
         if was_upscaled:
@@ -79,6 +83,7 @@ def run_quality_gate(
         else:
             source_for_fps = stabilized_path
 
+        progress.report(4, 5)
         normalize_frame_rate(str(source_for_fps), output_path, settings.target_fps)
 
     quality_post = assess_quality(output_path)

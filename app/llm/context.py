@@ -16,19 +16,25 @@ counted rather than listed as road users.
 """
 
 from dataclasses import asdict, dataclass
-from statistics import median
 
+from app.kinematics.consistency import LogConflict
 from app.kinematics.distance import depth_readings
+from app.kinematics.ego import compute_ego_motion, ego_speed_at, hardest_braking
 from app.kinematics.sensor_log import GRAVITY_MPS2, MIN_JOLT_G, SensorSample, jolt_at
+from app.kinematics.summary import DIRECTION_LABELS, summarize_motion
 from app.perception.detect_track import TrackPoint, load_tracks
 
 MIN_DETECTIONS = 3
 MAX_TRACKS_IN_CONTEXT = 60
 # Box-area ratio (end / start) beyond which an object is called approaching / receding.
 APPROACH_RATIO = 1.25
-# Measured distances are listed from this long before the accident to this long after it.
+# Measured distances and ego speeds are listed from this long before the accident to this long after it.
 DISTANCE_BEFORE_S = 10.0
 DISTANCE_AFTER_S = 2.0
+EGO_SPEED_AFTER_S = 5
+# Slowing down more gently than this is just traffic, not braking.
+MIN_BRAKING_MPS2 = 2.0
+MPS_TO_KMH = 3.6
 
 
 @dataclass
@@ -42,13 +48,14 @@ class TrackSummary:
     visible_in_event_window: bool = False
     position_at_event: str | None = None  # e.g. "centre, near"
     apparent_motion_at_event: str | None = None  # e.g. "approaching, drifting left"
-    min_speed_mps: float | None = None
-    max_speed_mps: float | None = None
-    mean_speed_mps: float | None = None
-    median_speed_in_event_mps: float | None = None
-    speed_error_margin: float | None = None
-    kinematics_method: str | None = None
-    kinematics_confidence: str | None = None
+    # Speeds are in km/h, the unit the report uses, so the model has nothing to convert.
+    speed_is: str | None = None  # "over the road" | "against the ego vehicle"
+    typical_speed_kmh: int | None = None
+    speed_at_accident_kmh: int | None = None
+    speed_error_kmh: int | None = None
+    direction_at_accident: str | None = None
+    distance_at_accident_m: int | None = None
+    speed_confidence: str | None = None
 
 
 def _center(b: list[float]) -> tuple[float, float]:
@@ -135,46 +142,80 @@ def _summarize_tracks(
     return summaries, dropped
 
 
+def _kmh(mps: float | None) -> int | None:
+    return None if mps is None else round(mps * MPS_TO_KMH)
+
+
 def _merge_kinematics(summaries: dict[int, TrackSummary], kinematics_points: list[dict], event_window: dict) -> None:
-    by_id: dict[int, list[dict]] = {}
-    for p in kinematics_points:
-        by_id.setdefault(p["track_id"], []).append(p)
-
-    for track_id, points in by_id.items():
-        if track_id not in summaries:
+    for track_id, motion in summarize_motion(kinematics_points, event_window.get("center_s")).items():
+        s = summaries.get(track_id)
+        if s is None:
             continue
-        speeds = [p["speed_mps"] for p in points]
-        s = summaries[track_id]
-        s.min_speed_mps = round(min(speeds), 2)
-        s.max_speed_mps = round(max(speeds), 2)
-        s.mean_speed_mps = round(sum(speeds) / len(speeds), 2)
-        in_window = [p["speed_mps"] for p in points if _in_window(p["t"], event_window)]
-        if in_window:
-            s.median_speed_in_event_mps = round(median(in_window), 2)
-        s.speed_error_margin = points[-1].get("error_margin")
-        s.kinematics_method = points[-1]["method"]
-        s.kinematics_confidence = points[-1]["confidence"]
+        s.speed_is = "over the road" if motion.over_the_road else "against the ego vehicle"
+        s.typical_speed_kmh = _kmh(motion.typical_mps)
+        s.speed_at_accident_kmh = _kmh(motion.event_mps)
+        error = motion.event_error_mps if motion.event_error_mps is not None else motion.error_mps
+        if error is None and motion.error_margin is not None:
+            error = motion.error_margin * motion.typical_mps
+        s.speed_error_kmh = _kmh(error)
+        direction = DIRECTION_LABELS.get(motion.event_direction or "")
+        s.direction_at_accident = direction.lower().replace("camera car", "ego vehicle") if direction else None
+        s.distance_at_accident_m = None if motion.event_distance_m is None else round(motion.event_distance_m)
+        s.speed_confidence = motion.confidence
 
 
-def _speed_reliability(kinematics_points: list[dict]) -> str:
+def _speed_reliability(kinematics_points: list[dict], log_conflict: LogConflict | None = None) -> str:
+    if log_conflict is not None:
+        return (
+            "Do not quote any speed. The sensor log contradicts what the video shows (it may belong to another drive "
+            "or start at another moment), and every speed here is built on it. Describe motion qualitatively only."
+        )
     methods = {p["method"] for p in kinematics_points}
     if not methods:
         return "No speed estimates are available. Describe motion qualitatively only."
-    if methods == {"fused"}:
-        return (
-            "Ego speed is measured by the vehicle's sensors; other vehicles' speeds add a coarse vision "
-            "estimate (about +/-15%). Treat them as approximate."
-        )
-    return (
-        "Some or all speeds are vision-only, from box movement with an assumed lane width (about +/-35% "
-        "or worse). Treat them as rough indications and prefer qualitative wording."
+    over_the_road = (
+        "Speeds \"over the road\" add the ego vehicle's measured speed and each road user's motion in the picture."
     )
+    against_ego = (
+        "Speeds \"against the ego vehicle\" say only how fast a road user came closer or moved away, because the ego "
+        "vehicle's own speed is not known. They are not road speeds: a parked car and an oncoming one can have the "
+        "same number. Never present one as how fast a road user was driving; prefer qualitative wording."
+    )
+    notes = [over_the_road] if "fused" in methods else []
+    notes += [against_ego] if "vision-only" in methods else []
+    notes.append(
+        "speed_error_kmh is how far off each speed can be; always give it with the number. distance_at_accident_m is a "
+        "rough estimate from the size in the picture."
+    )
+    return " ".join(notes)
 
 
 def _hit(samples: list[SensorSample], hit: SensorSample) -> dict:
     jolt = jolt_at(samples, hit.t)
     row = {"t": round(hit.t, 2), "side": hit.impact_switch}
     return row if jolt is None else {**row, "jolt_g": round(jolt / GRAVITY_MPS2, 2)}
+
+
+def _ego_speed(samples: list[SensorSample], event_window: dict) -> dict:
+    """The camera car's own speed, second by second around the accident."""
+    centre, start, end = (event_window.get(k) for k in ("center_s", "start_s", "end_s"))
+    points = compute_ego_motion(samples)
+    if None in (centre, start, end) or not points:
+        return {}
+    moments = [centre + k for k in range(-int(DISTANCE_BEFORE_S), EGO_SPEED_AFTER_S + 1) if start <= centre + k <= end]
+    readings = [(t, ego_speed_at(points, t)) for t in moments]
+    readings = [{"t": round(t, 1), "kmh": _kmh(p.speed_mps)} for t, p in readings if p is not None]
+    if not readings:
+        return {}
+    found = {
+        "meaning": "How fast the ego vehicle itself was driving, in km/h, measured by its own sensors (t in seconds). "
+        "The most reliable speeds here.",
+        "readings": readings,
+    }
+    braking = hardest_braking(points, max(start, centre - DISTANCE_BEFORE_S), centre)
+    if braking and braking[1] >= MIN_BRAKING_MPS2:
+        found["hardest_braking_before_the_accident"] = {"t": round(braking[0], 1), "mps2": round(braking[1], 1)}
+    return {"ego_vehicle_speed": found}
 
 
 def _rig_measurements(samples: list[SensorSample], event_window: dict) -> dict:
@@ -217,13 +258,16 @@ def build_context_summary(
     event_window: dict,
     clip: dict | None = None,
     samples: list[SensorSample] | None = None,
+    log_conflict: LogConflict | None = None,
 ) -> dict:
     """clip: optional {"duration_s", "fps", "width", "height"} of the analysed video.
-    samples: optional sensor log on the same timeline as the event window."""
+    samples: optional sensor log on the same timeline as the event window.
+    log_conflict: set when the log doesn't fit the video; its speeds are then left out."""
     tracks = load_tracks(tracks_path) if tracks_path else []
     frame_size = (clip.get("width"), clip.get("height")) if clip else None
     summaries, dropped = _summarize_tracks(tracks, event_window, frame_size)
-    _merge_kinematics(summaries, kinematics_points, event_window)
+    if log_conflict is None:
+        _merge_kinematics(summaries, kinematics_points, event_window)
 
     # Objects present at the event first, then the longest-lived; cap the list on very busy clips.
     ordered = sorted(
@@ -236,12 +280,14 @@ def build_context_summary(
         "event_window": event_window,
         "num_tracked_objects": len(summaries),
         "num_short_tracks_dropped": dropped,
-        "speed_reliability": _speed_reliability(kinematics_points),
+        "speed_reliability": _speed_reliability(kinematics_points, log_conflict),
         "tracked_objects": [asdict(s) for s in sorted(listed, key=lambda s: s.track_id)],
     }
     if clip:
         context = {"clip": clip, **context}
     if samples:
+        if log_conflict is None:
+            context.update(_ego_speed(samples, event_window))
         context.update(_rig_measurements(samples, event_window))
     if len(ordered) > len(listed):
         context["num_tracks_omitted_for_length"] = len(ordered) - len(listed)

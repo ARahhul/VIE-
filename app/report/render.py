@@ -13,10 +13,13 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader
 
 from app.report.build import ReportContext
+from app.report.clock import clock
 
 logger = logging.getLogger("vie.report")
 
-_env = Environment(loader=FileSystemLoader(str(Path(__file__).parent / "templates")))
+# File names come from the uploader and prose from a model: neither may bring markup along.
+_env = Environment(loader=FileSystemLoader(str(Path(__file__).parent / "templates")), autoescape=True)
+_env.filters["clock"] = clock
 
 
 def render_html(ctx: ReportContext) -> str:

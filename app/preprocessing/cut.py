@@ -204,8 +204,14 @@ def render_llm_parts(
     return parts
 
 
-def render_llm_video(src: str, dst: str, draw: Callable[[np.ndarray, int], None] | None = None) -> str:
-    """Single-file version, kept for callers that need one video."""
-    if not _render_fitting(src, dst, 0.0, 1e9, draw):
+def render_llm_video(
+    src: str,
+    dst: str,
+    draw: Callable[[np.ndarray, int], None] | None = None,
+    start_s: float = 0.0,
+    end_s: float = 1e9,
+) -> str:
+    """Single-file version, for one short stretch of a video."""
+    if not _render_fitting(src, dst, start_s, end_s, draw):
         raise PipelineError("llm_video_too_large", "The accident window is too large to send to the model even after compression.")
     return dst

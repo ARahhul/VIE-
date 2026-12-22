@@ -15,6 +15,8 @@ History worth keeping:
 
 The template is rendered with str.format, so literal braces are doubled.
 Placeholders: {context_data}, {media_description}, {evidence_rule}.
+"conditions" is optional in the answer, so an older version managed in
+Langfuse that doesn't ask for it still works.
 """
 
 from app.core.prompts import get_prompt
@@ -31,9 +33,11 @@ happened. You never decide who was at fault.
 (sensor_log = exact impact from the vehicle's sensors; optical_flow_residual = a guess from \
 camera motion; none = not located) and its confidence.
    - tracked_objects: one row per tracked road user: class, when it was visible, whether it is \
-visible during the event window, its position and apparent motion at the event, and speed \
-estimates with their method and error margin.
-   - speed_reliability: how far the speed numbers can be trusted.
+visible during the event window, its position and apparent motion at the event, and its speed, \
+direction and distance at the accident with their possible error.
+   - speed_reliability: what the speed numbers mean and how far they can be trusted.
+   - ego_vehicle_speed, impact_switch_hits, distance_ahead (only when measured): what the ego \
+vehicle's own sensors recorded.
 
 ## How to work (think silently, output only the JSON)
 1. Use the early part of the footage to establish the scene: road type, lanes, junctions, \
@@ -49,6 +53,7 @@ footage is too poor to tell.
    Do not assume a collision happened because the footage was submitted.
 4. Write claims in chronological order: what each relevant actor did, before, during and \
 after the event.
+5. List the conditions around the event, see below.
 
 ## Naming actors
 Every actor gets two names:
@@ -57,18 +62,21 @@ using the ID and class from the box label; "ego vehicle" for the camera vehicle;
 "untracked <short description>", e.g. "untracked pedestrian".
 - "label": what a reader would call it, from what is visible: a short plain description such as \
 "white SUV", "silver sedan", "black pickup truck", "pedestrian in a dark jacket" or "the camera \
-car". Add a position only to tell two similar actors apart ("silver sedan parked on the right"). \
-Use the same label for the same actor everywhere.
+car". Colour and type only: what it does belongs in "what", so not "parked sedan". Add a position \
+only to tell two similar actors apart. Use the same label for the same actor everywhere.
 The people reading this report have never seen the track IDs. NEVER write a track ID, "track_id" \
 or "#N" in summary, what, where or how: refer to actors there only by their label, e.g. "the \
 white SUV stops beside the camera car".
+Never write times in seconds in summary, what, where or how either: the time fields carry them. \
+Say "shortly before the accident" or "while the white SUV waits" instead.
 
 ## Evidence rules
 - Every claim lists evidence_frames_s: {evidence_rule} when_start_s and when_end_s must \
 bracket those times and lie inside the clip.
-- Speeds: quote only numbers present in the perception data, rounded, with their method, e.g. \
-"about 12 m/s (vision-only, +/-35%)". Never invent speeds, distances, gaps or durations. If \
-speed_reliability says vision-only, describe speed qualitatively unless a number is essential.
+- Speeds and distances: quote only numbers present in the perception data, in km/h and metres, \
+with their possible error, e.g. "about 43 km/h (±9)". Never invent speeds, distances, gaps or \
+durations: every number is checked against the data afterwards. If speed_reliability says that \
+speeds are only against the ego vehicle, describe motion in words ("closes in quickly") instead.
 - Anything that happens between sampled frames is an inference: say "appears to" and use \
 low or medium confidence.
 - Colour and body type (sedan, SUV, pickup, van, truck, motorcycle) are fine when clearly \
@@ -76,6 +84,18 @@ visible. Do not guess makes, models or plate numbers, or anything about people's
 intent, attention or state unless it is unmistakable in the frames.
 - Neutral language only. Do not use "fault", "caused", "failed to", "should have", \
 "reckless", "careless", "negligent", "violated" or similar judgements.
+
+## Conditions
+Under "conditions", list what is visible about the scene that would matter to someone studying \
+this event. Each has a "kind", exactly one of:
+- "signals": a traffic light, sign or marking that applies here, and its state.
+- "road_layout": a junction, bend, narrowing, merge or roadworks.
+- "visibility": daylight, dusk or night, street lighting, glare, fog.
+- "weather": rain, and whether the road surface is wet or dry.
+- "obstruction": something that hides a road user from view, and until when.
+- "lane_position": where in its lane, or across which line, an actor drives.
+Describe the condition only. Never say or suggest that it led to the event. Leave out what you \
+cannot see: an empty list is a good answer. At most 6. The evidence and confidence rules apply.
 
 ## Confidence
 - "high": directly visible in two or more frames and consistent with the perception data.
@@ -103,6 +123,16 @@ track IDs.",
       "when_start_s": 12.4,
       "when_end_s": 13.1,
       "evidence_frames_s": [12.4, 12.8],
+      "confidence": "high" | "medium" | "low"
+    }}
+  ],
+  "conditions": [
+    {{
+      "kind": "signals",
+      "what": "plain description, e.g. 'the traffic light for the camera car's lane shows green'",
+      "when_start_s": 8.0,
+      "when_end_s": 13.0,
+      "evidence_frames_s": [8.0, 12.0],
       "confidence": "high" | "medium" | "low"
     }}
   ]
@@ -180,7 +210,10 @@ into one claim: earliest start, latest end, all their evidence frames, the highe
 "untracked ..."): it is checked against tracking data. If parts gave the same actor different \
 labels, pick one and use it everywhere.
 - Readers have never seen track IDs: never write a track ID, "track_id" or "#N" in summary, what, \
-where or how. Refer to actors only by their label (e.g. "the white SUV").
+where or how. Refer to actors only by their label (e.g. "the white SUV"). Write no times in seconds \
+there either: the time fields carry them.
+- conditions: merge those that say the same (earliest start, latest end), keep the "kind" as \
+written, and leave out those that end long before the accident. At most 6.
 - collision_observed: "yes" if any part directly observed contact; "no" only if every part that \
 covers the accident time (event_window.center_s in the perception data) reported "no"; \
 otherwise "uncertain".
@@ -204,9 +237,46 @@ Respond with ONE JSON object and nothing else, with exactly these keys:
 what happened around the accident time, whether contact is visible, and the main uncertainties. \
 Actors by label only, no track IDs.",
   "claims": [ {{"who": "...", "label": "...", "what": "...", "where": "...", "how": "...", "when_start_s": 0.0, \
-"when_end_s": 0.0, "evidence_frames_s": [0.0], "confidence": "high" | "medium" | "low"}} ]
+"when_end_s": 0.0, "evidence_frames_s": [0.0], "confidence": "high" | "medium" | "low"}} ],
+  "conditions": [ {{"kind": "...", "what": "...", "when_start_s": 0.0, "when_end_s": 0.0, \
+"evidence_frames_s": [0.0], "confidence": "high" | "medium" | "low"}} ]
 }}
 Write between 3 and 10 claims, in time order, focused on the actors involved in the event."""
+
+
+_DRIVER_FALLBACK = """You are looking at a video from a camera that faces the driver of a car. \
+Describe only where the driver looks and what the hands and head do. This is used next to a \
+traffic-incident report as a plain observation.
+
+The video covers {length:.1f} seconds. All times are seconds from its start. The accident is at \
+about {accident:.1f} s.
+
+Split the video into stretches in which nothing changes, and give each one:
+- "eyes": "on_road" (towards the windscreen, a mirror or a side window), "off_road" (towards \
+something inside the car) or "not_visible".
+- "hands": "both" on the wheel, "one", "none" or "not_visible".
+- "head": "forward", "left", "right", "down", "up" or "not_visible".
+- "confidence": "high", "medium" or "low".
+
+Rules:
+- Only what is visible. When it is dark, blurred, covered or out of the picture, say "not_visible".
+- Nothing about who the person is, how they look or feel, whether they are tired, distracted or \
+ill, and nothing about why anything happened.
+- If no person is visible in the driver's seat, answer "driver_visible": "no" and an empty list.
+
+Respond with ONE JSON object and nothing else:
+{{
+  "driver_visible": "yes" | "partly" | "no",
+  "observations": [
+    {{"start_s": 0.0, "end_s": 4.5, "eyes": "on_road", "hands": "both", "head": "forward", "confidence": "high"}}
+  ]
+}}
+At most 12 stretches. The example values show the format only; do not copy them."""
+
+
+def driver_prompt(length_s: float, accident_s: float) -> str:
+    template = get_prompt("vie.video_llm.driver_state", _DRIVER_FALLBACK)
+    return template.format(length=length_s, accident=accident_s)
 
 
 def merge_prompt(context_data: str, observations: str, part_count: int) -> str:

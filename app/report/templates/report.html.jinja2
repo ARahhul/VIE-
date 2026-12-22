@@ -13,11 +13,12 @@
   body { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; line-height: 1.45; color: #1c2329; }
   h1 { font-size: 20pt; font-weight: normal; margin: 0 0 2px 0; color: #0b2a36; }
   .subtitle { color: #5b6b73; font-size: 9.5pt; margin: 0 0 14px 0; }
-  h2 { font-size: 12.5pt; color: #0b2a36; margin: 20px 0 8px 0; padding-bottom: 4px; border-bottom: 1.5px solid #1f5f73; }
+  h2 { -pdf-keep-with-next: true; break-after: avoid; font-size: 12.5pt; color: #0b2a36; margin: 20px 0 8px 0; padding-bottom: 4px; border-bottom: 1.5px solid #1f5f73; }
   p { margin: 0 0 6px 0; }
   .muted { color: #5b6b73; }
   .small { font-size: 8.5pt; }
   .after-table { padding-top: 5px; }
+  .keep { -pdf-keep-with-next: true; break-after: avoid; }
 
   table { width: 100%; border-collapse: collapse; table-layout: fixed; }
   th, td { box-sizing: border-box; padding: 5px 7px; text-align: left; vertical-align: top; font-size: 9pt; word-wrap: break-word; }
@@ -47,12 +48,13 @@
   .event-what { font-size: 10pt; margin-bottom: 2px; }
   .event-meta { font-size: 8.5pt; color: #5b6b73; }
   .flag { font-size: 8.5pt; color: #b3261e; }
+  .warning { margin: 10px 0 0 0; padding: 8px 10px; border: 0.8pt solid #e0b4ae; background: #fdf4f3; font-size: 9.5pt; }
   .conf-high { color: #146c2e; font-weight: bold; }
   .conf-medium { color: #8a6d00; font-weight: bold; }
   .conf-low { color: #b3261e; font-weight: bold; }
 
   .frame { margin: 0 0 10px 0; }
-  .frame img { width: 400pt; border: 0.6pt solid #b9c7cd; }
+  .frame img { border: 0.6pt solid #b9c7cd; }
   .frame-caption { font-size: 8.5pt; color: #5b6b73; margin-top: 2px; }
 
   ul { margin: 0; padding-left: 16px; }
@@ -87,6 +89,10 @@
     </table>
   </div>
 
+  {% for w in ctx.warnings %}
+  <div class="warning"><b>Warning.</b> {{ w }}</div>
+  {% endfor %}
+
   <h2>Summary</h2>
   <p class="summary">{{ ctx.executive_summary }}</p>
 
@@ -110,30 +116,50 @@
     <p class="gap">No timestamped account of events is available for this report.</p>
   {% endif %}
 
+  {% if ctx.factors %}
+  <h2>Contributing factors</h2>
+  <p class="muted small">Conditions around the accident that may matter. They are described, not judged: none of them is said to have caused it.</p>
+    {% for f in ctx.factors %}
+    <table class="event{% if not f.verified %} unverified{% endif %}"><tr><td class="bar" width="1%"></td><td class="body" width="99%">
+      <div class="event-head">
+        <b>{{ f.label }}</b> &nbsp; {% if f.when %}{{ f.when }} &nbsp; {% endif %}
+        <span class="conf-{{ f.confidence }}">{{ f.confidence|capitalize }} confidence</span>
+      </div>
+      <div class="event-what">{{ f.what }}</div>
+      <div class="event-meta">Source: {{ f.source }}.</div>
+      {% if not f.verified %}<div class="flag">Unverified: {{ f.note }}.</div>{% endif %}
+    </td></tr></table>
+    {% endfor %}
+  {% endif %}
+
   <h2>Road users and speeds</h2>
   {% if ctx.kinematics %}
   <table class="grid">
     <tr>
-      <th width="15%">Road user</th><th width="15%">Type</th><th width="18%">Seen</th>
-      <th width="11%" class="num">Typical km/h</th><th width="11%" class="num">Range km/h</th>
-      <th width="18%">Method</th><th width="12%">Confidence</th>
+      <th width="20%">Road user</th><th width="15%">Seen</th><th width="16%">Direction</th>
+      <th width="11%" class="num">Typical km/h</th><th width="12%" class="num">At the accident km/h</th>
+      <th width="11%">Source</th><th width="15%">Confidence</th>
     </tr>
     {% for r in ctx.kinematics %}
     <tr>
-      <td width="15%">{{ r.label }}{% if r.track_note %}<br><span class="muted small">{{ r.track_note }}</span>{% endif %}</td>
-      <td width="15%">{{ r.class_name or "–" }}</td>
-      <td width="18%">{{ r.seen or "–" }}</td>
-      <td width="11%" class="num">{{ r.kmh(r.median_speed_mps if r.median_speed_mps is not none else r.mean_speed_mps) }}</td>
-      <td width="11%" class="num">{{ r.kmh(r.min_speed_mps) }}–{{ r.kmh(r.max_speed_mps) }}</td>
-      <td width="18%">{{ r.method_label }}</td>
-      <td width="12%" class="conf-{{ r.confidence }}">{{ r.confidence|capitalize }}</td>
+      <td width="20%">{{ r.label }}{% if r.detail %}<br><span class="muted small">{{ r.detail }}</span>{% endif %}</td>
+      <td width="15%">{{ r.seen or "–" }}</td>
+      <td width="16%">{{ r.direction or "–" }}</td>
+      <td width="11%" class="num">{{ r.typical }}</td>
+      <td width="12%" class="num">{{ r.at_event }}</td>
+      <td width="11%">{{ r.source_label }}</td>
+      <td width="15%" class="conf-{{ r.confidence }}">{{ r.confidence|capitalize }}</td>
     </tr>
     {% endfor %}
   </table>
-  <p class="muted small">
-    Typical speed is the median over the time each road user was tracked.
+  <p class="muted small after-table">
+    Typical is the median over the time a road user was tracked.
+    {% if ctx.kinematics|selectattr("is_relative")|list %}"Video only" speeds say how fast a road user moved against the camera car, not over the road.{% endif %}
     {% if ctx.kinematics_omitted %}{{ ctx.kinematics_omitted }} more road user{{ "s" if ctx.kinematics_omitted != 1 }}, seen only briefly or far from the impact, {{ "are" if ctx.kinematics_omitted != 1 else "is" }} left out.{% endif %}
   </p>
+  {% for r in ctx.kinematics if r.note %}
+  <p class="small"><b>{{ r.label }}:</b> {{ r.note }}</p>
+  {% endfor %}
   {% else %}
   <p class="gap">No speed data is available for this report.</p>
   {% endif %}
@@ -153,16 +179,44 @@
   <p class="muted small after-table">{% if ctx.distance_note %}{{ ctx.distance_note }} {% endif %}Measured by the rig's two cameras, to whatever fills the centre of the view.</p>
   {% endif %}
 
+  {% if ctx.driver %}
+  <h2>Driver camera</h2>
+  <p class="muted small">Observations only. They say nothing about why the accident happened.</p>
+    {% if ctx.driver.note %}<p class="gap">{{ ctx.driver.note }}</p>{% endif %}
+    {% for r in ctx.driver.rows %}
+    <table class="event"><tr><td class="bar" width="1%"></td><td class="body" width="99%">
+      <div class="event-head"><b>{{ r.when }}</b> &nbsp; <span class="conf-{{ r.confidence }}">{{ r.confidence|capitalize }} confidence</span></div>
+      <div class="event-what">{{ r.text }}.</div>
+    </td></tr></table>
+    {% endfor %}
+  {% endif %}
+
   <h2>Frames around the accident</h2>
   {% if ctx.evidence_frames %}
+  <p class="muted small keep">Boxes show tracked road users; the numbers match the track numbers in this report. A speed is written in only where two measurements agree.</p>
     {% for f in ctx.evidence_frames %}
     <div class="frame">
-      <img src="{{ f.image_path }}">
-      <div class="frame-caption">{{ f.label }}, {{ "%d:%04.1f"|format((f.timestamp_s // 60)|int, f.timestamp_s % 60) }}. Boxes show tracked road users; the numbers match the track numbers in the sequence of events.</div>
+      {# as wide as the page, unless two of them would then not fit under each other #}
+      <img src="{{ f.image_path }}" style="width: {{ [490, 320 * f.aspect]|min|round|int }}pt">
+      <div class="frame-caption">{{ f.label }}, {{ f.timestamp_s|clock }}</div>
     </div>
     {% endfor %}
   {% else %}
   <p class="gap">No frames could be extracted for this report.</p>
+  {% endif %}
+
+  {% if ctx.confidence_list %}
+  <h2>How sure each statement is</h2>
+  <table class="grid">
+    <tr><th width="62%">Statement</th><th width="16%">Confidence</th><th width="22%">Source</th></tr>
+    {% for c in ctx.confidence_list %}
+    <tr>
+      <td width="62%" class="small">{{ c.statement }}{% if not c.verified %} <span class="flag">(unverified)</span>{% endif %}</td>
+      <td width="16%" class="conf-{{ c.confidence }}">{{ c.confidence|capitalize }}</td>
+      <td width="22%" class="small">{{ c.source }}</td>
+    </tr>
+    {% endfor %}
+  </table>
   {% endif %}
 
   <h2>Method and limitations</h2>

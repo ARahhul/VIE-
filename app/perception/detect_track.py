@@ -11,8 +11,11 @@ production; a local JSON file for now).
 
 import json
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import cv2
+
+from app.jobs import progress
 
 # COCO class ids relevant to road-traffic incidents.
 VEHICLE_CLASSES = {
@@ -23,6 +26,9 @@ VEHICLE_CLASSES = {
     5: "bus",
     7: "truck",
 }
+
+
+_ROOT = Path(__file__).resolve().parents[2]
 
 
 @dataclass
@@ -43,6 +49,14 @@ class DetectionSummary:
     num_tracks: int
 
 
+def _weights(model_name: str) -> str:
+    """The weights file next to the code, wherever the server was started.
+    Ultralytics looks in the current folder only, and downloads the file again
+    when it isn't there."""
+    stored = _ROOT / model_name
+    return str(stored) if stored.is_file() and not Path(model_name).is_file() else model_name
+
+
 def detect_and_track(
     video_path: str,
     output_json_path: str,
@@ -51,10 +65,11 @@ def detect_and_track(
 ) -> DetectionSummary:
     from ultralytics import YOLO
 
-    model = YOLO(model_name)
+    model = YOLO(_weights(model_name))
 
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     cap.release()
 
     points: list[TrackPoint] = []
@@ -69,6 +84,7 @@ def detect_and_track(
         verbose=False,
     )
     for frame_index, result in enumerate(results):
+        progress.report(frame_index, total)
         boxes = result.boxes
         if boxes is None or boxes.id is None:
             continue

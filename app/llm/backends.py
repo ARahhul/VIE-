@@ -28,6 +28,7 @@ import logging
 import re
 import threading
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
@@ -35,9 +36,13 @@ from langfuse.decorators import langfuse_context, observe
 from pydantic import ValidationError
 
 from app.core.config import settings
-from app.llm.prompts import merge_prompt, reasoning_prompt
-from app.llm.schemas import InvestigationNarrative
+from app.events.driver_state import DriverState, parse_driver_state
+from app.jobs import progress
+from app.llm.moments import shift_moments
+from app.llm.prompts import driver_prompt, merge_prompt, reasoning_prompt
+from app.llm.schemas import Condition, InvestigationNarrative
 from app.perception.detect_track import TrackPoint
+from app.perception.draw import draw_tracks
 from app.preprocessing.cut import VideoPart
 
 logger = logging.getLogger("vie.llm")
@@ -46,8 +51,6 @@ _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.DOTALL)
 
 # Share of sampled frames placed inside the event window when one is known.
 EVENT_FRAME_SHARE = 0.75
-
-_BOX_COLOURS = [(80, 200, 255), (255, 170, 60), (120, 230, 120), (240, 110, 200), (90, 140, 255), (230, 230, 90)]
 
 
 def _extract_json_object(text: str) -> str:
@@ -103,21 +106,6 @@ def _frame_indices(frame_count: int, fps: float, max_frames: int, event_window: 
     return sorted(ordered)
 
 
-def _draw_tracks(frame, points: list[TrackPoint]) -> None:
-    h, w = frame.shape[:2]
-    thickness = max(1, round(w / 400))
-    scale = max(0.4, w / 1600)
-    for p in points:
-        x1, y1, x2, y2 = (int(v) for v in p.bbox)
-        colour = _BOX_COLOURS[p.track_id % len(_BOX_COLOURS)]
-        cv2.rectangle(frame, (x1, y1), (x2, y2), colour, thickness)
-        label = f"#{p.track_id} {p.class_name}"
-        (tw, th), base = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
-        ty = y1 - 4 if y1 - th - 6 > 0 else y2 + th + 4
-        cv2.rectangle(frame, (x1, ty - th - 3), (x1 + tw + 4, ty + base - 1), colour, -1)
-        cv2.putText(frame, label, (x1 + 2, ty - 1), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thickness, cv2.LINE_AA)
-
-
 def _sample_frames_as_data_urls(
     video_path: str,
     max_frames: int,
@@ -155,7 +143,7 @@ def _sample_frames_as_data_urls(
             if not ok:
                 continue
             if by_frame:
-                _draw_tracks(frame, by_frame.get(idx, []))
+                draw_tracks(frame, by_frame.get(idx, []))
             h, w = frame.shape[:2]
             if w > max_width:
                 new_h = int(h * (max_width / w))
@@ -174,7 +162,11 @@ _usage_lock = threading.Lock()
 
 
 def _parse_narrative(raw: str) -> InvestigationNarrative:
-    return InvestigationNarrative.model_validate(json.loads(_extract_json_object(raw)))
+    data = json.loads(_extract_json_object(raw))
+    if isinstance(data, dict):
+        for ours in ("notes", "text_on_window_time"):
+            data.pop(ours, None)
+    return InvestigationNarrative.model_validate(data)
 
 
 def _video_part_content(path: str, filename: str = "accident_window.mp4") -> dict:
@@ -185,20 +177,35 @@ def _video_part_content(path: str, filename: str = "accident_window.mp4") -> dic
     return {"type": "file", "file": {"filename": filename, "file_data": data_url}}
 
 
-def _shift(narrative: InvestigationNarrative, offset: float) -> InvestigationNarrative:
-    """Part-relative times -> accident-window times."""
-    claims = [
-        c.model_copy(
-            update={
-                "when_start_s": round(c.when_start_s + offset, 2),
-                "when_end_s": round(c.when_end_s + offset, 2),
-                "evidence_frames_s": [round(t + offset, 2) for t in c.evidence_frames_s],
-            }
-        )
-        for c in narrative.claims
-    ]
-    return narrative.model_copy(update={"claims": claims})
+def _shift(narrative: InvestigationNarrative, part: VideoPart) -> InvestigationNarrative:
+    """Part-relative times -> accident-window times, also those named in the text."""
+    offset, length = part.start_s, part.end_s - part.start_s
 
+    def moved(items: list) -> list:
+        return [
+            c.model_copy(
+                update={
+                    "when_start_s": round(c.when_start_s + offset, 2),
+                    "when_end_s": round(c.when_end_s + offset, 2),
+                    "evidence_frames_s": [round(t + offset, 2) for t in c.evidence_frames_s],
+                    **{f: shift_moments(getattr(c, f), offset, length) for f in ("what", "where", "how") if hasattr(c, f)},
+                }
+            )
+            for c in items
+        ]
+
+    return narrative.model_copy(
+        update={
+            "summary": shift_moments(narrative.summary, offset, length),
+            "claims": moved(narrative.claims),
+            "conditions": moved(narrative.conditions),
+        }
+    )
+
+
+# Fields that this code fills in; they mean nothing to the model.
+_CHECK_FIELDS = {"__all__": {"grounded", "verification_note"}}
+_SET_LATER = {"notes": True, "text_on_window_time": True, "claims": _CHECK_FIELDS, "conditions": _CHECK_FIELDS}
 
 # Fallback merge keeps the claims this close to the accident...
 COMBINE_WINDOW_S = 15.0
@@ -209,8 +216,8 @@ COMBINE_MAX_CLAIMS = 12
 def _combine(parts: list[tuple[VideoPart, InvestigationNarrative]], centre: float | None = None) -> InvestigationNarrative:
     """Fallback when the merge request fails. Contact is "yes" if any part
     saw it, "no" only if all said no. The summary is the one from the part
-    holding the accident (the others describe lead-up traffic, in their own
-    part-relative times); claims are those around the accident, in order."""
+    holding the accident (the others describe lead-up traffic); claims are
+    those around the accident, in order."""
     verdicts = [n.collision_observed.strip().lower() for _, n in parts]
     if "yes" in verdicts:
         collision = "yes"
@@ -220,9 +227,22 @@ def _combine(parts: list[tuple[VideoPart, InvestigationNarrative]], centre: floa
         collision = "uncertain"
 
     claims = sorted((c for _, n in parts for c in n.claims), key=lambda c: (c.when_start_s, c.when_end_s))
+    # Parts overlap and describe the same road: one condition of each kind, from the part nearest the accident.
+    conditions: dict[str, Condition] = {}
+    for _, n in sorted(parts, key=lambda pn: 0.0 if centre is None else abs((pn[0].start_s + pn[0].end_s) / 2 - centre)):
+        for condition in n.conditions:
+            if centre is None or condition.when_end_s >= centre - COMBINE_WINDOW_S:
+                conditions.setdefault(condition.kind, condition)
+    extra = {
+        "conditions": sorted(conditions.values(), key=lambda c: c.when_start_s),
+        "notes": [
+            f"The AI watched the video in {len(parts)} parts. The step that joins their descriptions into one didn't work, "
+            "so the summary is about the part with the accident, and one road user may be described twice."
+        ],
+    }
     if centre is None:
         summary = " ".join(n.summary for _, n in parts)
-        return InvestigationNarrative(collision_observed=collision, summary=summary, claims=claims)
+        return InvestigationNarrative(collision_observed=collision, summary=summary, claims=claims, **extra)
 
     near = [
         c for c in claims
@@ -244,11 +264,7 @@ def _combine(parts: list[tuple[VideoPart, InvestigationNarrative]], centre: floa
         summary = best.summary
     else:
         summary = " ".join(n.summary for _, n in parts)
-    summary = (
-        f"(Assembled from {len(parts)} separately analysed parts of the video; times in this paragraph "
-        f"may be counted from the start of the part containing the accident.) {summary}"
-    )
-    return InvestigationNarrative(collision_observed=collision, summary=summary, claims=claims)
+    return InvestigationNarrative(collision_observed=collision, summary=summary, claims=claims, **extra)
 
 
 class VideoLLMBackend(ABC):
@@ -293,9 +309,15 @@ class _OpenAICompatibleBackend(VideoLLMBackend):
             kwargs["temperature"] = self._temperature
         return self._client.chat.completions.create(**kwargs)
 
-    def _ask(self, messages: list[dict], usage: dict) -> tuple[InvestigationNarrative, bool]:
-        """One request, parsed into a narrative; a response that doesn't parse
-        or validate gets one repair round-trip. Returns (narrative, repaired)."""
+    def _ask(
+        self,
+        messages: list[dict],
+        usage: dict,
+        parse: Callable = _parse_narrative,
+        keys: str = "collision_observed, summary, claims and conditions",
+    ) -> tuple:
+        """One request, parsed; a response that doesn't parse or validate gets
+        one repair round-trip. Returns (what parse made of it, repaired)."""
 
         def call() -> str:
             response = self._create(messages)
@@ -308,9 +330,9 @@ class _OpenAICompatibleBackend(VideoLLMBackend):
 
         raw = call()
         try:
-            return _parse_narrative(raw), False
-        except (json.JSONDecodeError, ValidationError) as exc:
-            logger.warning("narrative failed validation, asking the model to repair it: %s", exc)
+            return parse(raw), False
+        except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+            logger.warning("the model's answer failed validation, asking it to repair it: %s", exc)
             messages = [
                 *messages,
                 {"role": "assistant", "content": raw},
@@ -319,12 +341,38 @@ class _OpenAICompatibleBackend(VideoLLMBackend):
                     "content": (
                         "That response could not be used: "
                         f"{str(exc)[:800]}\n"
-                        "Return the same analysis as ONE valid JSON object with exactly the keys "
-                        "collision_observed, summary and claims, as specified. No other text."
+                        f"Return the same analysis as ONE valid JSON object with exactly the keys {keys}, "
+                        "as specified. No other text."
                     ),
                 },
             ]
-            return _parse_narrative(call()), True
+            return parse(call()), True
+
+    @observe(name="driver_state", as_type="generation")
+    def observe_driver(self, part: VideoPart, accident_s: float) -> DriverState:
+        """What the driver-facing camera shows in part of the accident window
+        (see app.events.driver_state). accident_s is on the window's timeline,
+        like the times in the answer."""
+        length = part.end_s - part.start_s
+        content = []
+        if self.native_video:
+            content.append(_video_part_content(part.path, "driver_camera.mp4"))
+        else:
+            for t, data_url in _sample_frames_as_data_urls(part.path, self._max_frames, self.max_width):
+                content.append({"type": "text", "text": f"Frame at t={t:.2f}s:"})
+                content.append({"type": "image_url", "image_url": {"url": data_url}})
+        content.append({"type": "text", "text": driver_prompt(length, accident_s - part.start_s)})
+        usage = {"input": 0, "output": 0, "total": 0}
+        state, _ = self._ask(
+            [{"role": "user", "content": content}],
+            usage,
+            parse=lambda raw: parse_driver_state(json.loads(_extract_json_object(raw)), part.start_s, part.end_s),
+            keys="driver_visible and observations",
+        )
+        langfuse_context.update_current_observation(
+            model=self._model, usage={**usage, "unit": "TOKENS"} if usage["total"] else None
+        )
+        return state
 
     def _run(
         self,
@@ -366,6 +414,7 @@ class _OpenAICompatibleBackend(VideoLLMBackend):
                 media = "frames"
             content.append({"type": "text", "text": reasoning_prompt(context_data, media=media)})
             narrative, repaired = self._ask([{"role": "user", "content": content}], usage)
+        narrative = narrative.model_copy(update={"text_on_window_time": True})
 
         langfuse_context.update_current_observation(
             output=narrative.model_dump(),
@@ -400,13 +449,14 @@ class _OpenAICompatibleBackend(VideoLLMBackend):
                 },
             ]
             narrative, _ = self._ask([{"role": "user", "content": content}], usage)
-            return _shift(narrative, part.start_s)
+            return _shift(narrative, part)
 
         results: list[InvestigationNarrative | None] = [None] * count
         errors: list[BaseException] = []
         with ThreadPoolExecutor(max_workers=min(4, count)) as pool:
             futures = {pool.submit(analyse, i): i for i in range(count)}
             for future, i in futures.items():
+                progress.report(i, count + 1)  # the last share is for putting the parts together
                 try:
                     results[i] = future.result()
                 except Exception as exc:  # noqa: BLE001 - one bad part shouldn't sink the others
@@ -427,14 +477,10 @@ class _OpenAICompatibleBackend(VideoLLMBackend):
             {
                 "part": i + 1,
                 "covers_s": [parts[i].start_s, parts[i].end_s],
-                **(r.model_dump(exclude={"grounded", "verification_note"}) if r else {"error": "this part could not be analysed"}),
+                **(r.model_dump(exclude=_SET_LATER) if r else {"error": "this part could not be analysed"}),
             }
             for i, r in enumerate(results)
         ]
-        for o in observations:
-            for c in o.get("claims", []):
-                c.pop("grounded", None)
-                c.pop("verification_note", None)
         try:
             prompt = merge_prompt(context_data, json.dumps(observations, indent=1), count)
             # Same content-list shape as every other request: the gateway

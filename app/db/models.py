@@ -95,6 +95,13 @@ class VideoAsset(Base):
     # Phase 8 — claim verification
     narrative_verified: Mapped[bool] = mapped_column(default=False)
 
+    # The optional second clip, from a camera facing the driver. It starts at
+    # the same moment as the main clip.
+    driver_video_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    driver_segment_path: Mapped[str | None] = mapped_column(String, nullable=True)  # cut to the accident window
+    driver_state_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    driver_error: Mapped[str | None] = mapped_column(String, nullable=True)  # why there are no observations
+
     # Phase 7 — report generation
     report_path: Mapped[str | None] = mapped_column(String, nullable=True)
 
@@ -123,11 +130,15 @@ class ReportJob(Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
     incident_id: Mapped[str] = mapped_column(String, ForeignKey("incidents.id"))
+    # The record this run fills in. None in rows from before every run had its own.
+    video_asset_id: Mapped[str | None] = mapped_column(String, nullable=True)
 
     status: Mapped[str] = mapped_column(String, default="queued")  # queued|running|completed|failed
     error: Mapped[str | None] = mapped_column(String, nullable=True)  # sentence for people
     error_code: Mapped[str | None] = mapped_column(String, nullable=True)  # stable code for programs
     error_stage: Mapped[str | None] = mapped_column(String, nullable=True)  # pipeline stage that failed
+    # Live progress: [{"name": "kinematics", "started_at": epoch s, "seconds": 4.2 or null while running}, ...]
+    stages: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)

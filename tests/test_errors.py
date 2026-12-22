@@ -166,6 +166,11 @@ def test_llm_errors_are_classified():
     assert describe_llm_error(status_error(openai.AuthenticationError, 401))[0] == "llm_auth"
     assert describe_llm_error(status_error(openai.RateLimitError, 429))[0] == "llm_rate_limited"
     assert describe_llm_error(status_error(openai.NotFoundError, 404))[0] == "llm_model_not_found"
+    # An empty account, as the gateway in use says it and as OpenAI does.
+    code, message = describe_llm_error(status_error(openai.APIStatusError, 402))
+    assert code == "llm_out_of_budget" and "budget or credit" in message and "run the investigation again" in message
+    quota = openai.RateLimitError("You exceeded your current quota: insufficient_quota", response=httpx.Response(429, request=req), body=None)
+    assert describe_llm_error(quota)[0] == "llm_out_of_budget"
     assert describe_llm_error(openai.APITimeoutError(request=req))[0] == "llm_timeout"
     assert describe_llm_error(json.JSONDecodeError("x", "y", 0))[0] == "llm_bad_output"
     code, message = describe_llm_error(RuntimeError("secret internals"))

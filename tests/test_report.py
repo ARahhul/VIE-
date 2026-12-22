@@ -64,7 +64,7 @@ def test_report_renders_pdf_with_and_without_narrative(tmp_path):
     )
 
     ctx = build_report_context(video_asset, tmp_path / "evidence")
-    assert "No narrative account of this event was generated" in ctx.executive_summary
+    assert "There is no written account of this event. No AI model is set up" in ctx.executive_summary
     assert len(ctx.kinematics) == 1
     assert ctx.kinematics[0].actor == "track_id=1"
 

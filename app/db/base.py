@@ -30,8 +30,16 @@ def init_db() -> None:
 # Columns added after the first release. create_all() never alters existing
 # tables, so an older vie.db gets them added here (nullable, so it's safe).
 _ADDED_COLUMNS = {
-    "report_jobs": {"error_code": "VARCHAR", "error_stage": "VARCHAR"},
-    "video_assets": {"incident_time_s": "FLOAT", "incident_time_source": "VARCHAR", "impact_peak_g": "FLOAT"},
+    "report_jobs": {"error_code": "VARCHAR", "error_stage": "VARCHAR", "stages": "JSON", "video_asset_id": "VARCHAR"},
+    "video_assets": {
+        "incident_time_s": "FLOAT",
+        "incident_time_source": "VARCHAR",
+        "impact_peak_g": "FLOAT",
+        "driver_video_path": "VARCHAR",
+        "driver_segment_path": "VARCHAR",
+        "driver_state_path": "VARCHAR",
+        "driver_error": "VARCHAR",
+    },
 }
 
 

@@ -9,6 +9,9 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./vie.db"
     upload_dir: Path = Path("uploads")
 
+    # The Raspberry Pi rig on the local network (PI_ADDRESS). People can type another one on the page.
+    pi_address: str = "192.168.0.109"
+
     max_upload_size_bytes: int = 500 * 1024 * 1024  # 500MB
     allowed_video_extensions: tuple[str, ...] = (".mp4", ".mov", ".avi", ".mkv")
     min_video_duration_s: float = 0.5
@@ -81,7 +84,7 @@ def narrative_backend_status() -> tuple[str | None, str | None]:
     and on /health."""
     name = (settings.video_llm_backend or "none").strip().lower()
     if name == "none":
-        return None, "VIDEO_LLM_BACKEND is set to none, so reports have no written account."
+        return None, "VIDEO_LLM_BACKEND is set to none, which switches the AI model off."
     if name not in _BACKEND_REQUIREMENTS:
         return None, f"VIDEO_LLM_BACKEND={name!r} isn't recognised. Use gemini, qwen_vl, nvidia_nim or none."
     attr, env = _BACKEND_REQUIREMENTS[name]
